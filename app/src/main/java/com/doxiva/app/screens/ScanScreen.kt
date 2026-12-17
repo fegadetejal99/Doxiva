@@ -97,6 +97,8 @@ import com.doxiva.core.common.AppResult
 import com.doxiva.core.data.processing.DocumentImageProcessor
 import com.doxiva.core.data.scan.CapturedPageDraft
 import com.doxiva.core.data.scan.ImageSourceReader
+import com.doxiva.core.data.scan.PdfPageImporter
+import com.doxiva.core.model.ExportFileNaming
 import com.doxiva.core.data.scan.ScanSessionManager
 import com.doxiva.core.model.DocumentQuad
 import com.doxiva.core.model.NormalizedPoint
@@ -123,6 +125,7 @@ fun ScanScreen(
     sessionManager: ScanSessionManager,
     imageReader: ImageSourceReader,
     imageProcessor: DocumentImageProcessor,
+    pdfPageImporter: PdfPageImporter,
     onClose: () -> Unit,
     onSaved: () -> Unit
 ) {
@@ -165,25 +168,50 @@ fun ScanScreen(
         }
     }
 
-    val galleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
-            val drafts = uris.map { uri ->
-                CapturedPageDraft(sourceUri = uri.toString())
-            }
-            sessionManager.addPages(drafts)
             scope.launch {
-                drafts.forEach { sessionManager.autoDetectBoundaries(it.id) }
+                val imageDrafts = mutableListOf<CapturedPageDraft>()
+                val pdfDrafts = mutableListOf<CapturedPageDraft>()
+                val errors = mutableListOf<String>()
+
+                for (uri in uris) {
+                    val mime = context.contentResolver.getType(uri)
+                    if (ExportFileNaming.isPdfMimeType(mime, uri.lastPathSegment)) {
+                        when (val pdfRes = pdfPageImporter.importPdfPages(uri, sessionCacheDir)) {
+                            is AppResult.Success -> {
+                                pdfRes.data.forEach { pageFile ->
+                                    pdfDrafts.add(
+                                        CapturedPageDraft(
+                                            sourceUri = Uri.fromFile(pageFile).toString(),
+                                            extension = "jpg"
+                                        )
+                                    )
+                                }
+                            }
+                            is AppResult.Error -> errors.add(pdfRes.error.message)
+                        }
+                    } else {
+                        imageDrafts.add(CapturedPageDraft(sourceUri = uri.toString()))
+                    }
+                }
+
+                val allNew = imageDrafts + pdfDrafts
+                if (allNew.isNotEmpty()) {
+                    sessionManager.addPages(allNew)
+                    step = CaptureStep.REVIEW
+                }
+                if (errors.isNotEmpty()) {
+                    cameraError = errors.first()
+                }
             }
-            step = CaptureStep.REVIEW
         }
     }
 
     val openGallery: () -> Unit = {
-        galleryLauncher.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-        )
+        importLauncher.launch(arrayOf("image/*", "application/pdf"))
     }
 
     Scaffold(
@@ -431,17 +459,7 @@ private fun CameraCaptureStep(
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
-    var autoCaptureEnabled by remember { mutableStateOf(false) }
-    var liveQuad by remember { mutableStateOf<DocumentQuad?>(null) }
-    var stableFrameCount by remember { mutableIntStateOf(0) }
-    var lastAutoCaptureMs by remember { mutableLongStateOf(0L) }
-    val latestAutoCapture by rememberUpdatedState(autoCaptureEnabled)
     val latestIsCapturing by rememberUpdatedState(isCapturing)
-
-    DisposableEffect(Unit) {
-        onDispose { analysisExecutor.shutdown() }
-    }
 
     val imageCapture = remember {
         ImageCapture.Builder()
@@ -469,7 +487,6 @@ private fun CameraCaptureStep(
             )
         }
     }
-    val latestTriggerCapture by rememberUpdatedState(triggerCapture)
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
@@ -483,41 +500,12 @@ private fun CameraCaptureStep(
                         val preview = Preview.Builder().build().also {
                             it.surfaceProvider = previewView.surfaceProvider
                         }
-                        val analysis = ImageAnalysis.Builder()
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                            .build()
-                            .also { analyzer ->
-                                analyzer.setAnalyzer(analysisExecutor) { imageProxy ->
-                                    val detected = detectLiveQuadFromImageProxy(imageProxy)
-                                    imageProxy.close()
-                                    ContextCompat.getMainExecutor(ctx).execute {
-                                        val prev = liveQuad
-                                        liveQuad = detected
-                                        if (detected != null && prev != null && isQuadStable(prev, detected)) {
-                                            stableFrameCount++
-                                        } else {
-                                            stableFrameCount = 0
-                                        }
-                                        val now = System.currentTimeMillis()
-                                        if (latestAutoCapture &&
-                                            !latestIsCapturing &&
-                                            stableFrameCount >= 4 &&
-                                            now - lastAutoCaptureMs > 2500L
-                                        ) {
-                                            lastAutoCaptureMs = now
-                                            stableFrameCount = 0
-                                            latestTriggerCapture()
-                                        }
-                                    }
-                                }
-                            }
                         cameraProvider.unbindAll()
                         cameraProvider.bindToLifecycle(
                             lifecycleOwner,
                             CameraSelector.DEFAULT_BACK_CAMERA,
                             preview,
-                            imageCapture,
-                            analysis
+                            imageCapture
                         )
                     }.onFailure { err ->
                         onCaptureError(err.message ?: "Unable to start camera")
@@ -526,23 +514,6 @@ private fun CameraCaptureStep(
                 previewView
             }
         )
-
-        // Live detected edge overlay
-        liveQuad?.let { quad ->
-            val edgeColor = MaterialTheme.colorScheme.primary
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val p = Path().apply {
-                    moveTo(quad.topLeft.x * w, quad.topLeft.y * h)
-                    lineTo(quad.topRight.x * w, quad.topRight.y * h)
-                    lineTo(quad.bottomRight.x * w, quad.bottomRight.y * h)
-                    lineTo(quad.bottomLeft.x * w, quad.bottomLeft.y * h)
-                    close()
-                }
-                drawPath(path = p, color = edgeColor, style = Stroke(width = 5f))
-            }
-        }
 
         if (cameraError != null) {
             Surface(
@@ -559,46 +530,6 @@ private fun CameraCaptureStep(
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(DoxivaSpacing.md)
                 )
-            }
-        } else {
-            // Subtle document alignment guide & capture count feedback
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 28.dp, vertical = 96.dp)
-                    .border(
-                        width = 1.5.dp,
-                        color = Color.White.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(16.dp)
-                    )
-            )
-            Surface(
-                color = Color.Black.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = DoxivaSpacing.md)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = if (pageCount == 0) {
-                            "Batch ready • Align page"
-                        } else {
-                            "Batch: $pageCount ${if (pageCount == 1) "page" else "pages"}"
-                        },
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    FilterChip(
-                        selected = autoCaptureEnabled,
-                        onClick = { autoCaptureEnabled = !autoCaptureEnabled },
-                        label = { Text(if (autoCaptureEnabled) "Auto ON" else "Auto OFF") }
-                    )
-                }
             }
         }
 

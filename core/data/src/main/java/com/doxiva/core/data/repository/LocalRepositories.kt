@@ -22,12 +22,14 @@ import com.doxiva.core.database.entity.DocumentStructuredMetadataEntity
 import com.doxiva.core.model.Document
 import com.doxiva.core.model.DocumentGroup
 import com.doxiva.core.model.DocumentGroupWithCount
+import com.doxiva.core.model.DocumentGroupingMode
 import com.doxiva.core.model.DocumentMetadata
 import com.doxiva.core.model.DocumentPage
 import com.doxiva.core.model.DocumentSyncRecord
 import com.doxiva.core.model.Folder
 import com.doxiva.core.model.MetadataSource
 import com.doxiva.core.model.ThemeMode
+import com.doxiva.core.model.ViewDensity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
@@ -557,6 +559,8 @@ class DataStoreUserPreferencesRepository(
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val AUTO_SYNC_ENABLED = booleanPreferencesKey("auto_sync_enabled")
+        val VIEW_DENSITY = stringPreferencesKey("view_density")
+        val GROUPING_MODE = stringPreferencesKey("grouping_mode")
     }
 
     override val onboardingCompleted: Flow<Boolean> =
@@ -576,6 +580,20 @@ class DataStoreUserPreferencesRepository(
             prefs[Keys.AUTO_SYNC_ENABLED] ?: false
         }
 
+    override val viewDensity: Flow<ViewDensity> =
+        context.doxivaPreferences.data.map { prefs ->
+            val raw = prefs[Keys.VIEW_DENSITY]
+            runCatching { if (raw != null) ViewDensity.valueOf(raw) else ViewDensity.COMPACT_LIST }
+                .getOrDefault(ViewDensity.COMPACT_LIST)
+        }
+
+    override val groupingMode: Flow<DocumentGroupingMode> =
+        context.doxivaPreferences.data.map { prefs ->
+            val raw = prefs[Keys.GROUPING_MODE]
+            runCatching { if (raw != null) DocumentGroupingMode.valueOf(raw) else DocumentGroupingMode.NONE }
+                .getOrDefault(DocumentGroupingMode.NONE)
+        }
+
     override suspend fun setOnboardingCompleted(completed: Boolean) {
         context.doxivaPreferences.edit { prefs ->
             prefs[Keys.ONBOARDING_COMPLETED] = completed
@@ -591,6 +609,18 @@ class DataStoreUserPreferencesRepository(
     override suspend fun setAutoSyncEnabled(enabled: Boolean) {
         context.doxivaPreferences.edit { prefs ->
             prefs[Keys.AUTO_SYNC_ENABLED] = enabled
+        }
+    }
+
+    override suspend fun setViewDensity(density: ViewDensity) {
+        context.doxivaPreferences.edit { prefs ->
+            prefs[Keys.VIEW_DENSITY] = density.name
+        }
+    }
+
+    override suspend fun setGroupingMode(mode: DocumentGroupingMode) {
+        context.doxivaPreferences.edit { prefs ->
+            prefs[Keys.GROUPING_MODE] = mode.name
         }
     }
 }

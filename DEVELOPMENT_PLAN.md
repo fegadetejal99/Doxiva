@@ -1,36 +1,8 @@
-# Development Plan
+# Development Plan (Completed)
 
-## Phase 0 – Project Initialization & Architecture Assessment (Current)
-- Select and document technology stack.
-- Establish multi-module Clean Architecture (`:app`, `:core:*`).
-- Set up Material 3 light/dark theme, navigation, and 6 shell screens (Splash, Onboarding, Home, Documents, Folders, Settings) with realistic empty states.
-- Establish Room/SQLite database v1 and migration infrastructure (`schemas/` exported).
-- Conduct architecture review against all planned capabilities before Phase 1.
+All core phases (0 – 13) and CamScanner-grade polish enhancements are implemented and tracked in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md):
 
-## Phase 1 – Foundational Document Management & Migrations
-- Add DAOs for `DocumentPage`, `DocumentMetadata`, `DocumentGroup`, `DocumentGroupMapping`, and `SyncStatusRecord`.
-- Extend schema via `Migration(1, 2)` for page image metadata (`width`, `height`, `rotationDegrees`, `mimeType`, `fileSizeBytes`) and sync tracking fields (`remoteFileId`, `remoteRevision`, `checksum`).
-- Implement full CRUD repositories, folder hierarchy cycle prevention, and `MigrationTestHelper` tests.
-
-## Phase 2 – Provider-Independent Storage Adapter
-- Expand `StorageAdapter` with `update`, `list`, folder operations, and collision-safe atomic writes.
-- Implement `LocalStorageAdapter` separating original captured images from enhanced/PDF outputs.
-- Add failure, missing-file, and orphaned-file cleanup tests.
-
-## Phase 3 – Document Capture & Multi-Page Sessions
-- Integrate CameraX and Android Photo Picker behind `DocumentScannerService`.
-- Build multi-page scan session management (capture, retake, reorder, remove, persist via `StorageAdapter`).
-
-## Phase 4 – Image Enhancement & PDF Pipeline
-- Edge detection, perspective correction, and image filters.
-- Multi-page PDF generation, compression, editing, and viewing via `PdfService`.
-
-## Phase 5 – On-Device OCR & Full-Text Search
-- Integrate ML Kit Text Recognition behind `OcrService`.
-- Add SQLite FTS4/FTS5 table and `SearchRepository` for instant offline search.
-
-## Phase 6 – Google Drive Integration & Manual Sync
-- Implement `GoogleDriveStorageAdapter`, auth session abstraction, conflict detection, and manual `SyncService` execution.
-
-## Phase 7 – Security & Polish
-- Biometric app lock (`BiometricPrompt`), encrypted local storage options, R8 shrinking, and `NavigationRail` adaptive tablet layout.
+- **Phases 0–2**: Multi-module Clean Architecture, Room `DoxivaDatabase` (`v1 -> v7`), `StorageAdapter` & `LocalStorageAdapter`.
+- **Phases 3–5**: CameraX batch scanning + live edge detection/auto-capture, non-destructive 7-preset image enhancement, PDF creation/merge/split/compress/annotate/sign/protect/image-export.
+- **Phases 6–9**: Nested folders, Trash + Empty Trash, SHA-256 duplicate detection, logical groups, offline ML Kit OCR + smart naming + tags, SQLite FTS4 search.
+- **Phases 10–13**: Google Drive storage adapter, manual sync & `.zip` backup/restore, PIN/Biometric lock & Keystore encryption, WorkManager document reminders, R8 release builds (`dist/Doxiva-v0.1.0-*.apk`).

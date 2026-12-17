@@ -13,6 +13,9 @@ import com.doxiva.core.database.dao.SearchIndexDao
 import com.doxiva.core.model.DocumentSearchResult
 import com.doxiva.core.model.SearchFilter
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Lightweight hook used by repositories/services to keep the FTS index synchronized.
@@ -25,6 +28,7 @@ interface SearchIndexer {
 interface SearchRepository : SearchIndexer {
     suspend fun rebuildIndex(): AppResult<Int>
     suspend fun search(filter: SearchFilter): AppResult<List<DocumentSearchResult>>
+    suspend fun searchMetadataOnly(query: String): AppResult<List<DocumentSearchResult>>
 }
 
 object FtsQueryBuilder {
@@ -160,6 +164,61 @@ class LocalSearchRepository(
             }.fold(
                 onSuccess = { AppResult.Success(it) },
                 onFailure = { AppResult.Error(AppError.Database("Search failed", it)) }
+            )
+        }
+
+    override suspend fun searchMetadataOnly(query: String): AppResult<List<DocumentSearchResult>> =
+        withContext(dispatchers.io) {
+            val tokens = query.trim().lowercase()
+                .split(Regex("""\s+"""))
+                .filter { it.isNotBlank() }
+            if (tokens.isEmpty()) {
+                return@withContext AppResult.Success(emptyList())
+            }
+            runCatching {
+                val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                val activeDocs = documentDao.getAllActive()
+                activeDocs.mapNotNull { entity ->
+                    val structured = metadataDao.getStructured(entity.id)
+                    val customFields = metadataDao.getCustomFields(entity.id)
+                    val category = structured?.category ?: entity.category
+                    val issuer = structured?.issuer
+                    val tags = entity.tags
+                    val customText = customFields.joinToString(" ") { "${it.key} ${it.value}" }
+                    val datesText = listOfNotNull(entity.documentDate, entity.createdAt, entity.updatedAt)
+                        .joinToString(" ") { dateFmt.format(Date(it)) }
+
+                    val haystack = listOfNotNull(
+                        entity.title,
+                        issuer,
+                        category,
+                        tags.joinToString(" "),
+                        customText,
+                        datesText
+                    ).joinToString(" ").lowercase()
+
+                    if (!tokens.all { token -> haystack.contains(token) }) {
+                        return@mapNotNull null
+                    }
+
+                    val matchedFields = buildList {
+                        if (tokens.any { entity.title.contains(it, ignoreCase = true) }) add("Title")
+                        if (issuer != null && tokens.any { issuer.contains(it, ignoreCase = true) }) add("Issuer")
+                        if (category != null && tokens.any { category.contains(it, ignoreCase = true) }) add("Category")
+                        if (tags.any { tag -> tokens.any { tag.contains(it, ignoreCase = true) } }) add("Tags")
+                        if (customText.isNotBlank() && tokens.any { customText.contains(it, ignoreCase = true) }) add("Custom")
+                        if (tokens.any { datesText.contains(it, ignoreCase = true) }) add("Date")
+                    }
+
+                    DocumentSearchResult(
+                        document = entity.toDomain(),
+                        matchedSnippet = null,
+                        matchedFields = matchedFields
+                    )
+                }.sortedByDescending { it.document.updatedAt }
+            }.fold(
+                onSuccess = { AppResult.Success(it) },
+                onFailure = { AppResult.Error(AppError.Database("Metadata search failed", it)) }
             )
         }
 

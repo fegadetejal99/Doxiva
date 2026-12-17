@@ -2,7 +2,7 @@
 
 ## 1. Overall Status
 - **All Automated Unit Tests** (`:core:model:test`, `:core:common:testDebugUnitTest`, `:core:database:testDebugUnitTest`, `:core:storage:testDebugUnitTest`, `:core:data:testDebugUnitTest`): **PASSED**
-- **All Instrumented Android Tests** (`:core:database:connectedDebugAndroidTest` 2/2, `:core:data:connectedDebugAndroidTest` 4/4 on `medkeep_api36(AVD) - 16`): **PASSED**
+- **All Instrumented Android Tests** (`:core:database:connectedDebugAndroidTest` 2/2, `:core:data:connectedDebugAndroidTest` 5/5 on `medkeep_api36(AVD) - 16`): **PASSED**
 - **Android Lint** (`:app:lintDebug`): **PASSED** (0 errors)
 - **Debug & Release Builds** (`:app:assembleDebug`, `:app:assembleRelease` with R8 minification & resource shrinking): **PASSED**
 - **Emulator Launch**: **PASSED** (`com.doxiva.app/.MainActivity`, cold launch OK)

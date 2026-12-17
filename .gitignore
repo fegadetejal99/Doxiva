@@ -13,9 +13,11 @@ local.properties
 # Keystores & secrets
 *.jks
 *.keystore
+keystore.properties
 secrets.properties
 
 # Generated
 captures/
 .navigation/
 output/
+dist/

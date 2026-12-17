@@ -66,7 +66,7 @@ fun OnboardingScreen(
                 )
                 Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
                 Text(
-                    text = "A clean, private, local-first space to organize your scanned documents.",
+                    text = "Scan, organize, and find your documents.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -74,7 +74,7 @@ fun OnboardingScreen(
 
                 OnboardingFeatureRow(
                     icon = Icons.Outlined.OfflinePin,
-                    title = "Local-First Storage",
+                    title = "Document Storage",
                     description = "Your documents stay on your device and work offline."
                 )
                 Spacer(modifier = Modifier.height(DoxivaSpacing.md))

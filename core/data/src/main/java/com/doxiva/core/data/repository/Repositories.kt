@@ -4,11 +4,13 @@ import com.doxiva.core.common.AppResult
 import com.doxiva.core.model.Document
 import com.doxiva.core.model.DocumentGroup
 import com.doxiva.core.model.DocumentGroupWithCount
+import com.doxiva.core.model.DocumentGroupingMode
 import com.doxiva.core.model.DocumentMetadata
 import com.doxiva.core.model.DocumentPage
 import com.doxiva.core.model.DocumentSyncRecord
 import com.doxiva.core.model.Folder
 import com.doxiva.core.model.ThemeMode
+import com.doxiva.core.model.ViewDensity
 import kotlinx.coroutines.flow.Flow
 
 interface DocumentRepository {
@@ -83,7 +85,11 @@ interface UserPreferencesRepository {
     val onboardingCompleted: Flow<Boolean>
     val themeMode: Flow<ThemeMode>
     val autoSyncEnabled: Flow<Boolean>
+    val viewDensity: Flow<ViewDensity>
+    val groupingMode: Flow<DocumentGroupingMode>
     suspend fun setOnboardingCompleted(completed: Boolean)
     suspend fun setThemeMode(mode: ThemeMode)
     suspend fun setAutoSyncEnabled(enabled: Boolean)
+    suspend fun setViewDensity(density: ViewDensity)
+    suspend fun setGroupingMode(mode: DocumentGroupingMode)
 }

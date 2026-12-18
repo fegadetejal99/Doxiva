@@ -154,6 +154,11 @@ class DoxivaDatabaseMigrationTest {
                 )
             )
             assertNotNull(db.syncStatusDao().getByDocument("d1"))
+
+            // Regression: updating a document via upsert must NOT cascade-delete child pages or groups
+            db.documentDao().upsert(doc1.copy(title = "W2 Updated", category = "Receipt", updatedAt = 999L))
+            assertEquals(2, db.documentPageDao().getByDocument("d1").size)
+            assertEquals(2, db.documentGroupDao().observeGroupsForDocument("d1").first().size)
         } finally {
             db.close()
         }

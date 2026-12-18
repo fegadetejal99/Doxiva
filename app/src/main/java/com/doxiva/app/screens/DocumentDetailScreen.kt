@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,7 +30,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -37,6 +37,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
@@ -61,7 +63,6 @@ import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -88,7 +89,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.doxiva.core.common.AppResult
-import com.doxiva.core.data.repository.DocumentGroupRepository
 import com.doxiva.core.data.repository.DocumentMetadataRepository
 import com.doxiva.core.data.repository.DocumentPageRepository
 import com.doxiva.core.data.repository.DocumentRepository
@@ -113,7 +113,6 @@ fun DocumentDetailScreen(
     documentRepository: DocumentRepository,
     pageRepository: DocumentPageRepository,
     folderRepository: FolderRepository,
-    groupRepository: DocumentGroupRepository,
     metadataRepository: DocumentMetadataRepository,
     storageAdapter: StorageAdapter,
     managementCoordinator: DocumentManagementCoordinator,
@@ -131,22 +130,17 @@ fun DocumentDetailScreen(
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val folders by folderRepository.observeAll()
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val allGroups by groupRepository.observeAllGroups()
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-    val docGroups by groupRepository.observeGroupsForDocument(documentId)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
     val metadata by metadataRepository.observeMetadata(documentId)
         .collectAsStateWithLifecycle(initialValue = null)
 
     var showRenameDialog by remember { mutableStateOf(false) }
     var showMoveDialog by remember { mutableStateOf(false) }
-    var showGroupsDialog by remember { mutableStateOf(false) }
     var showMetadataDialog by remember { mutableStateOf(false) }
     var showReminderDialog by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
-    var isGridPages by remember { mutableStateOf(false) }
+    var isGridPages by remember { mutableStateOf(true) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -154,10 +148,13 @@ fun DocumentDetailScreen(
         showReminderDialog = true
     }
 
+    var currentDocLoadError by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(documentId) {
-        val res = documentRepository.getById(documentId)
-        if (res is AppResult.Success) {
-            document = res.data
+        currentDocLoadError = null
+        when (val res = documentRepository.getById(documentId)) {
+            is AppResult.Success -> document = res.data
+            is AppResult.Error -> currentDocLoadError = res.error.message
         }
     }
 
@@ -167,12 +164,29 @@ fun DocumentDetailScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0),
                 title = {
-                    Text(
-                        text = currentDoc?.title ?: "Document",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column {
+                        Text(
+                            text = currentDoc?.title ?: "Document",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        currentDoc?.let { doc ->
+                            val subtitle = buildList {
+                                add("${doc.pageCount}p")
+                                metadata?.category?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    ?: doc.category?.takeIf { it.isNotBlank() }?.let { add(it) }
+                            }.joinToString(" • ")
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -287,12 +301,6 @@ fun DocumentDetailScreen(
                             modifier = Modifier.weight(1f)
                         )
                         CompactQuickActionButton(
-                            icon = Icons.Outlined.CollectionsBookmark,
-                            label = "Groups",
-                            onClick = { showGroupsDialog = true },
-                            modifier = Modifier.weight(1f)
-                        )
-                        CompactQuickActionButton(
                             icon = Icons.Outlined.Edit,
                             label = "Info",
                             onClick = { showMetadataDialog = true },
@@ -310,7 +318,19 @@ fun DocumentDetailScreen(
                     .padding(innerPadding),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator()
+                if (currentDocLoadError != null) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = currentDocLoadError ?: "Document not found",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
+                        TextButton(onClick = onBack) { Text("Back") }
+                    }
+                } else {
+                    CircularProgressIndicator()
+                }
             }
             return@Scaffold
         }
@@ -351,21 +371,48 @@ fun DocumentDetailScreen(
                 }
             }
         } else {
-            val safeIdx = currentPageIndex.coerceIn(0, pages.lastIndex)
+            val pagerState = rememberPagerState(
+                initialPage = currentPageIndex.coerceIn(0, pages.lastIndex),
+                pageCount = { pages.size }
+            )
+            LaunchedEffect(pagerState.currentPage) {
+                currentPageIndex = pagerState.currentPage
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
                     .padding(horizontal = DoxivaSpacing.sm, vertical = DoxivaSpacing.xs)
             ) {
-                DocumentPagePreviewItem(
-                    page = pages[safeIdx],
-                    pageNumber = safeIdx + 1,
-                    totalPages = pages.size,
-                    storageAdapter = storageAdapter,
-                    onPrev = if (safeIdx > 0) ({ currentPageIndex = safeIdx - 1 }) else null,
-                    onNext = if (safeIdx < pages.lastIndex) ({ currentPageIndex = safeIdx + 1 }) else null
-                )
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize(),
+                    pageSpacing = 12.dp
+                ) { pageIdx ->
+                    DocumentPagePreviewItem(
+                        page = pages[pageIdx],
+                        pageNumber = pageIdx + 1,
+                        totalPages = pages.size,
+                        storageAdapter = storageAdapter
+                    )
+                }
+                if (pages.size > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        tonalElevation = 2.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 12.dp)
+                    ) {
+                        Text(
+                            text = "${pagerState.currentPage + 1} / ${pages.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -478,61 +525,6 @@ fun DocumentDetailScreen(
         )
     }
 
-    if (showGroupsDialog && currentDoc != null) {
-        var selectedGroupIds by remember(docGroups) {
-            mutableStateOf(docGroups.map { it.id }.toSet())
-        }
-        AlertDialog(
-            onDismissRequest = { showGroupsDialog = false },
-            title = { Text("Manage Document Groups") },
-            text = {
-                if (allGroups.isEmpty()) {
-                    Text("No groups created yet.")
-                } else {
-                    Column {
-                        allGroups.forEach { group ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        selectedGroupIds = if (group.id in selectedGroupIds) {
-                                            selectedGroupIds - group.id
-                                        } else {
-                                            selectedGroupIds + group.id
-                                        }
-                                    },
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = group.id in selectedGroupIds,
-                                    onCheckedChange = {
-                                        selectedGroupIds = if (group.id in selectedGroupIds) {
-                                            selectedGroupIds - group.id
-                                        } else {
-                                            selectedGroupIds + group.id
-                                        }
-                                    }
-                                )
-                                Text(group.name)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        groupRepository.setGroupsForDocument(currentDoc.id, selectedGroupIds)
-                        showGroupsDialog = false
-                    }
-                }) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showGroupsDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
     if (showMetadataDialog && currentDoc != null) {
         MetadataReviewDialog(
             documentId = currentDoc.id,
@@ -607,10 +599,10 @@ private fun SquarePageGridItem(
         }
     }
     Card(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(8.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(1f)
+            .aspectRatio(0.75f)
             .clickable(onClick = onClick)
     ) {
         Box(
@@ -628,6 +620,20 @@ private fun SquarePageGridItem(
                 )
             } else {
                 CircularProgressIndicator(strokeWidth = 2.dp)
+            }
+            // OKEN-style bottom translucent page badge (01, 02, ...)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .background(androidx.compose.ui.graphics.Color(0x66000000))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = String.format(Locale.US, "%02d", pageNumber),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = androidx.compose.ui.graphics.Color.White
+                )
             }
         }
     }
@@ -673,9 +679,7 @@ private fun DocumentPagePreviewItem(
     page: DocumentPage,
     pageNumber: Int,
     totalPages: Int,
-    storageAdapter: StorageAdapter,
-    onPrev: (() -> Unit)?,
-    onNext: (() -> Unit)?
+    storageAdapter: StorageAdapter
 ) {
     var loadError by remember(page.id) { mutableStateOf<String?>(null) }
     var isLoading by remember(page.id) { mutableStateOf(true) }
@@ -711,12 +715,11 @@ private fun DocumentPagePreviewItem(
         isLoading = false
     }
 
-    Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(DoxivaSpacing.sm)) {
+    Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().padding(DoxivaSpacing.xs)) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(380.dp)
+                    .fillMaxSize()
                     .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
                     .clipToBounds()
                     .pointerInput(page.id) {
@@ -768,27 +771,6 @@ private fun DocumentPagePreviewItem(
                                 translationY = offsetY
                             )
                     )
-                }
-            }
-            if (totalPages > 1) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(enabled = onPrev != null, onClick = { onPrev?.invoke() }) {
-                        Text("Prev")
-                    }
-                    Text(
-                        text = "Page $pageNumber of $totalPages",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    TextButton(enabled = onNext != null, onClick = { onNext?.invoke() }) {
-                        Text("Next")
-                    }
                 }
             }
         }

@@ -185,6 +185,8 @@ class LocalSearchRepository(
                     val issuer = structured?.issuer
                     val tags = entity.tags
                     val customText = customFields.joinToString(" ") { "${it.key} ${it.value}" }
+                    val folderName = entity.folderId?.let { folderDao.getById(it)?.name }
+                    val groupNames = groupDao.getGroupsForDocument(entity.id).joinToString(" ") { it.name }
                     val datesText = listOfNotNull(entity.documentDate, entity.createdAt, entity.updatedAt)
                         .joinToString(" ") { dateFmt.format(Date(it)) }
 
@@ -194,6 +196,8 @@ class LocalSearchRepository(
                         category,
                         tags.joinToString(" "),
                         customText,
+                        folderName,
+                        groupNames,
                         datesText
                     ).joinToString(" ").lowercase()
 
@@ -207,6 +211,8 @@ class LocalSearchRepository(
                         if (category != null && tokens.any { category.contains(it, ignoreCase = true) }) add("Category")
                         if (tags.any { tag -> tokens.any { tag.contains(it, ignoreCase = true) } }) add("Tags")
                         if (customText.isNotBlank() && tokens.any { customText.contains(it, ignoreCase = true) }) add("Custom")
+                        if (folderName != null && tokens.any { folderName.contains(it, ignoreCase = true) }) add("Folder")
+                        if (groupNames.isNotBlank() && tokens.any { groupNames.contains(it, ignoreCase = true) }) add("Group")
                         if (tokens.any { datesText.contains(it, ignoreCase = true) }) add("Date")
                     }
 

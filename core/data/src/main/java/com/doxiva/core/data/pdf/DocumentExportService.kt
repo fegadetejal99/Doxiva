@@ -87,10 +87,12 @@ class DocumentExportService(
         refs: List<String>
     ): AppResult<ExportPayload> {
         val imageBytesList = mutableListOf<ByteArray>()
-        for (ref in refs) {
-            val readRes = storageAdapter.read(ref)
-            if (readRes is AppResult.Success) {
-                imageBytesList.add(readRes.data)
+        for ((idx, ref) in refs.withIndex()) {
+            when (val readRes = storageAdapter.read(ref)) {
+                is AppResult.Success -> imageBytesList.add(readRes.data)
+                is AppResult.Error -> return AppResult.Error(
+                    AppError.NotFound("Page ${idx + 1} file is missing or unreadable")
+                )
             }
         }
         if (imageBytesList.isEmpty()) {

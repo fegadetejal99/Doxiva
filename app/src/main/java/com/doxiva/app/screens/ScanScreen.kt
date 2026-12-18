@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -182,6 +184,16 @@ fun ScanScreen(
                     if (ExportFileNaming.isPdfMimeType(mime, uri.lastPathSegment)) {
                         when (val pdfRes = pdfPageImporter.importPdfPages(uri, sessionCacheDir)) {
                             is AppResult.Success -> {
+                                if (sessionManager.state.value.title.isBlank()) {
+                                    val rawName = uri.lastPathSegment
+                                        ?.substringAfterLast('/')
+                                        ?.substringBeforeLast('.')
+                                        ?.replace('_', ' ')
+                                        ?.trim()
+                                    if (!rawName.isNullOrBlank()) {
+                                        sessionManager.setTitle(rawName)
+                                    }
+                                }
                                 pdfRes.data.forEach { pageFile ->
                                     pdfDrafts.add(
                                         CapturedPageDraft(
@@ -211,12 +223,16 @@ fun ScanScreen(
     }
 
     val openGallery: () -> Unit = {
-        importLauncher.launch(arrayOf("image/*", "application/pdf"))
+        importLauncher.launch(arrayOf("image/*"))
+    }
+    val openPdfPicker: () -> Unit = {
+        importLauncher.launch(arrayOf("application/pdf"))
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0),
                 title = {
                     Text(
                         when {
@@ -275,6 +291,7 @@ fun ScanScreen(
                         sessionCacheDir = sessionCacheDir,
                         onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                         onOpenGallery = openGallery,
+                        onOpenPdfPicker = openPdfPicker,
                         onCaptureStarted = { isCapturing = true },
                         onCaptureSuccess = { file ->
                             isCapturing = false
@@ -286,10 +303,13 @@ fun ScanScreen(
                                 scope.launch { sessionManager.autoDetectBoundaries(targetRetake) }
                                 retakingPageId = null
                                 step = CaptureStep.REVIEW
+                                editingPageId = targetRetake
                             } else {
                                 val draft = CapturedPageDraft(sourceUri = uriString, extension = "jpg")
                                 sessionManager.addPage(draft)
                                 scope.launch { sessionManager.autoDetectBoundaries(draft.id) }
+                                step = CaptureStep.REVIEW
+                                editingPageId = draft.id
                             }
                         },
                         onCaptureError = { message ->
@@ -364,7 +384,7 @@ fun ScanScreen(
                 editingPageId = null
             },
             onApplyToAll = { updatedSettings ->
-                sessionManager.applyProcessingToAll(updatedSettings)
+                sessionManager.applyProcessingToAll(updatedSettings, sourcePageId = pageBeingEdited.id)
                 editingPageId = null
             },
             onDismiss = { editingPageId = null }
@@ -407,6 +427,7 @@ private fun CameraCaptureStep(
     sessionCacheDir: File,
     onRequestPermission: () -> Unit,
     onOpenGallery: () -> Unit,
+    onOpenPdfPicker: () -> Unit,
     onCaptureStarted: () -> Unit,
     onCaptureSuccess: (File) -> Unit,
     onCaptureError: (String) -> Unit,
@@ -452,6 +473,15 @@ private fun CameraCaptureStep(
                 Icon(Icons.Outlined.PhotoLibrary, contentDescription = null)
                 Spacer(modifier = Modifier.width(DoxivaSpacing.sm))
                 Text("Import from Gallery")
+            }
+            Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
+            OutlinedButton(
+                onClick = onOpenPdfPicker,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Outlined.PictureAsPdf, contentDescription = null)
+                Spacer(modifier = Modifier.width(DoxivaSpacing.sm))
+                Text("Import PDF Document")
             }
         }
         return
@@ -533,9 +563,9 @@ private fun CameraCaptureStep(
             }
         }
 
-        // Bottom camera controls
+        // Bottom camera controls (true-centered shutter button)
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+            color = Color(0xCC0A0E16),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -543,48 +573,87 @@ private fun CameraCaptureStep(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = DoxivaSpacing.lg, vertical = DoxivaSpacing.md),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = DoxivaSpacing.md, vertical = DoxivaSpacing.md),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onOpenGallery) {
-                    Icon(
-                        imageVector = Icons.Outlined.PhotoLibrary,
-                        contentDescription = "Import from gallery"
-                    )
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onOpenGallery)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoLibrary,
+                                contentDescription = "Import images",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "Gallery",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.9f),
+                                maxLines = 1
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onOpenPdfPicker)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PictureAsPdf,
+                                contentDescription = "Import PDF",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "PDF",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.9f),
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
 
                 Box(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
+                        .border(3.dp, Color.White, CircleShape)
+                        .padding(5.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = if (isCapturing) 0.5f else 1f))
                         .clickable(enabled = !isCapturing) { triggerCapture() },
                     contentAlignment = Alignment.Center
                 ) {
                     if (isCapturing) {
                         CircularProgressIndicator(
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(28.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp),
                             strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.CameraAlt,
-                            contentDescription = "Capture page",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(32.dp)
                         )
                     }
                 }
 
-                FilledTonalButton(
-                    onClick = onFinishCapturing,
-                    enabled = pageCount > 0
-                ) {
-                    Icon(Icons.Outlined.Check, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Done ($pageCount)")
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    if (pageCount > 0) {
+                        FilledTonalButton(
+                            onClick = onFinishCapturing,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text("Done ($pageCount)", maxLines = 1, softWrap = false)
+                        }
+                    }
                 }
             }
         }

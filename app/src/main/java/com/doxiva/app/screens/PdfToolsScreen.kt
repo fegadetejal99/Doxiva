@@ -3,6 +3,7 @@ package com.doxiva.app.screens
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Path as AndroidPath
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,13 +45,17 @@ import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Merge
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -57,6 +63,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -83,8 +90,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.offset
+import kotlin.math.roundToInt
 import androidx.core.content.FileProvider
 import com.doxiva.core.common.AppResult
 import com.doxiva.core.data.repository.DocumentPageRepository
@@ -135,6 +147,18 @@ fun PdfToolsScreen(
     var showAnnotateDialog by remember { mutableStateOf(false) }
     var showSignatureDialog by remember { mutableStateOf(false) }
     var showPasswordDialog by remember { mutableStateOf(false) }
+    var showToolsMenu by remember { mutableStateOf(false) }
+    var showPageOptions by remember { mutableStateOf(false) }
+
+    // Interactive signature placement state (screen coordinates normalized 0..1)
+    var pendingSignatureBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingSignatureBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pendingSignaturePageIndex by remember { mutableIntStateOf(0) }
+    var sigX by remember { mutableFloatStateOf(0.56f) }
+    var sigY by remember { mutableFloatStateOf(0.76f) }
+    var sigWidth by remember { mutableFloatStateOf(0.30f) }
+    val sigHeight = (sigWidth * 0.42f).coerceIn(0.06f, 0.28f)
+    var previewBoxSize by remember { mutableStateOf(IntSize.Zero) }
 
     // Initial PDF generation from document pages if documentId is passed
     LaunchedEffect(documentId) {
@@ -254,6 +278,7 @@ fun PdfToolsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0),
                 title = { Text("PDF Studio") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -269,6 +294,120 @@ fun PdfToolsScreen(
                         }
                     ) {
                         Icon(Icons.Outlined.Share, contentDescription = "Share PDF")
+                    }
+                    IconButton(onClick = { showToolsMenu = true }) {
+                        Icon(Icons.Outlined.MoreVert, contentDescription = "More tools")
+                        DropdownMenu(
+                            expanded = showToolsMenu,
+                            onDismissRequest = { showToolsMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Open PDF") },
+                                onClick = {
+                                    showToolsMenu = false
+                                    openPdfLauncher.launch(arrayOf("application/pdf"))
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Merge PDFs") },
+                                onClick = {
+                                    showToolsMenu = false
+                                    mergePdfsLauncher.launch(arrayOf("application/pdf"))
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                enabled = currentPdfBytes != null && !isWorking,
+                                text = { Text("Rotate Page") },
+                                onClick = {
+                                    showToolsMenu = false
+                                    val bytes = currentPdfBytes ?: return@DropdownMenuItem
+                                    scope.launch {
+                                        isWorking = true
+                                        val order = (0 until pageCount).toList()
+                                        val res = pdfService.editPdfPages(bytes, order, mapOf(currentPageIndex to 90))
+                                        if (res is AppResult.Success) {
+                                            currentPdfBytes = res.data
+                                            statusMessage = "Rotated page ${currentPageIndex + 1}"
+                                        } else if (res is AppResult.Error) {
+                                            errorMessage = res.error.message
+                                        }
+                                        isWorking = false
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                enabled = currentPdfBytes != null && pageCount > 1 && !isWorking,
+                                text = { Text("Delete Page") },
+                                onClick = {
+                                    showToolsMenu = false
+                                    val bytes = currentPdfBytes ?: return@DropdownMenuItem
+                                    scope.launch {
+                                        isWorking = true
+                                        val order = (0 until pageCount).filter { it != currentPageIndex }
+                                        val res = pdfService.editPdfPages(bytes, order)
+                                        if (res is AppResult.Success) {
+                                            currentPdfBytes = res.data
+                                            pageCount = order.size
+                                            currentPageIndex = currentPageIndex.coerceAtMost(pageCount - 1)
+                                            statusMessage = "Deleted page"
+                                        } else if (res is AppResult.Error) {
+                                            errorMessage = res.error.message
+                                        }
+                                        isWorking = false
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                enabled = currentPdfBytes != null && !isWorking,
+                                text = { Text("Split") },
+                                onClick = {
+                                    showToolsMenu = false
+                                    showSplitDialog = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                enabled = currentPdfBytes != null && !isWorking,
+                                text = { Text("Password Protect") },
+                                onClick = {
+                                    showToolsMenu = false
+                                    showPasswordDialog = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                enabled = currentPdfBytes != null && !isWorking,
+                                text = { Text("Export JPGs") },
+                                onClick = {
+                                    showToolsMenu = false
+                                    val bytes = currentPdfBytes ?: return@DropdownMenuItem
+                                    val docKey = documentId ?: "exports"
+                                    scope.launch {
+                                        isWorking = true
+                                        val res = pdfService.exportPagesAsImages(bytes, asPng = false)
+                                        if (res is AppResult.Success) {
+                                            res.data.forEachIndexed { idx, imgBytes ->
+                                                val ref = DocumentStorageLayout.documentPdfRef(docKey, "page_${idx + 1}.jpg")
+                                                ByteArrayInputStream(imgBytes).use {
+                                                    storageAdapter.save(ref, it, overwrite = true)
+                                                }
+                                            }
+                                            statusMessage = "Exported ${res.data.size} JPGs"
+                                        } else if (res is AppResult.Error) {
+                                            errorMessage = res.error.message
+                                        }
+                                        isWorking = false
+                                    }
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(if (showPageOptions) "Hide Size & Quality" else "Size & Quality") },
+                                onClick = {
+                                    showToolsMenu = false
+                                    showPageOptions = !showPageOptions
+                                }
+                            )
+                        }
                     }
                 }
             )
@@ -319,12 +458,13 @@ fun PdfToolsScreen(
                 Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
             }
 
-            // PDF Preview Card
+            // PDF Preview Card with live draggable signature overlay
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(280.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp)),
+                    .height(390.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
+                    .onSizeChanged { previewBoxSize = it },
                 contentAlignment = Alignment.Center
             ) {
                 if (previewBitmap != null) {
@@ -334,6 +474,46 @@ fun PdfToolsScreen(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
                     )
+                    val sigBmp = pendingSignatureBitmap
+                    if (sigBmp != null &&
+                        pendingSignaturePageIndex == currentPageIndex &&
+                        previewBoxSize.width > 0 &&
+                        previewBoxSize.height > 0
+                    ) {
+                        val boxW = previewBoxSize.width.toFloat()
+                        val boxH = previewBoxSize.height.toFloat()
+                        val pxW = (sigWidth * boxW).roundToInt().coerceAtLeast(48)
+                        val pxH = (sigHeight * boxH).roundToInt().coerceAtLeast(24)
+                        val pxX = (sigX * boxW).roundToInt().coerceIn(0, (boxW - pxW).roundToInt().coerceAtLeast(0))
+                        val pxY = (sigY * boxH).roundToInt().coerceIn(0, (boxH - pxH).roundToInt().coerceAtLeast(0))
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset { IntOffset(pxX, pxY) }
+                                .size(
+                                    width = with(androidx.compose.ui.platform.LocalDensity.current) { pxW.toDp() },
+                                    height = with(androidx.compose.ui.platform.LocalDensity.current) { pxH.toDp() }
+                                )
+                                .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+                                .background(Color.White.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                                .pointerInput(previewBoxSize, sigWidth, sigHeight) {
+                                    detectDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        if (boxW > 0f && boxH > 0f) {
+                                            sigX = (sigX + dragAmount.x / boxW).coerceIn(0f, 1f - sigWidth)
+                                            sigY = (sigY + dragAmount.y / boxH).coerceIn(0f, 1f - sigHeight)
+                                        }
+                                    }
+                                }
+                        ) {
+                            Image(
+                                bitmap = sigBmp.asImageBitmap(),
+                                contentDescription = "Drag to position signature",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize().padding(2.dp)
+                            )
+                        }
+                    }
                 } else {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
@@ -344,6 +524,75 @@ fun PdfToolsScreen(
                         )
                         Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
                         Text("Open or generate a PDF to preview")
+                    }
+                }
+            }
+
+            // Inline signature placement controls when a signature is pending on this page
+            if (pendingSignatureBytes != null && pendingSignaturePageIndex == currentPageIndex) {
+                Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = DoxivaSpacing.sm, vertical = DoxivaSpacing.xs)) {
+                        Text(
+                            text = "Drag signature on page to position",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Size", style = MaterialTheme.typography.labelSmall)
+                            Slider(
+                                value = sigWidth,
+                                onValueChange = { sigWidth = it.coerceIn(0.14f, 0.55f) },
+                                valueRange = 0.14f..0.55f,
+                                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = {
+                                pendingSignatureBytes = null
+                                pendingSignatureBitmap = null
+                            }) { Text("Remove") }
+                            TextButton(onClick = {
+                                pendingSignatureBytes = null
+                                pendingSignatureBitmap = null
+                                showSignatureDialog = true
+                            }) { Text("Redraw") }
+                            Button(onClick = {
+                                val pdfBytes = currentPdfBytes ?: return@Button
+                                val sigBytes = pendingSignatureBytes ?: return@Button
+                                val pdfNormY = (1f - sigY - sigHeight).coerceIn(0f, 1f - sigHeight)
+                                scope.launch {
+                                    isWorking = true
+                                    val res = pdfService.addAnnotationsAndSignature(
+                                        pdfBytes,
+                                        signature = PdfSignatureSpec(
+                                            pageIndex = currentPageIndex,
+                                            signaturePngBytes = sigBytes,
+                                            normalizedX = sigX,
+                                            normalizedY = pdfNormY,
+                                            normalizedWidth = sigWidth,
+                                            normalizedHeight = sigHeight
+                                        )
+                                    )
+                                    if (res is AppResult.Success) {
+                                        currentPdfBytes = res.data
+                                        pendingSignatureBytes = null
+                                        pendingSignatureBitmap = null
+                                        statusMessage = "Signature applied to page ${currentPageIndex + 1}"
+                                    } else if (res is AppResult.Error) {
+                                        errorMessage = res.error.message
+                                    }
+                                    isWorking = false
+                                }
+                            }) { Text("Apply") }
+                        }
                     }
                 }
             }
@@ -372,123 +621,50 @@ fun PdfToolsScreen(
 
             Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
 
-            // Open / Merge actions
+            if (showPageOptions) {
+                Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(DoxivaSpacing.xs)
+                ) {
+                    PdfPageSize.entries.forEach { size ->
+                        FilterChip(
+                            selected = selectedPageSize == size,
+                            onClick = { selectedPageSize = size },
+                            label = { Text(size.name) }
+                        )
+                    }
+                    PdfQualityPreset.entries.forEach { q ->
+                        FilterChip(
+                            selected = selectedQuality == q,
+                            onClick = { selectedQuality = q },
+                            label = { Text(q.name) }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
+
+            // Compact primary action strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)
-            ) {
-                OutlinedButton(
-                    onClick = { openPdfLauncher.launch(arrayOf("application/pdf")) },
-                    enabled = !isWorking,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Open PDF")
-                }
-                OutlinedButton(
-                    onClick = { mergePdfsLauncher.launch(arrayOf("application/pdf")) },
-                    enabled = !isWorking,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Outlined.Merge, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Merge PDFs")
-                }
-            }
-
-            Spacer(modifier = Modifier.height(DoxivaSpacing.md))
-
-            // Page size & quality presets
-            Text("Page Size & Quality", style = MaterialTheme.typography.titleMedium)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.xs),
-                verticalArrangement = Arrangement.spacedBy(DoxivaSpacing.xs)
-            ) {
-                PdfPageSize.entries.forEach { size ->
-                    FilterChip(
-                        selected = selectedPageSize == size,
-                        onClick = { selectedPageSize = size },
-                        label = { Text(size.name) }
-                    )
-                }
-                PdfQualityPreset.entries.forEach { q ->
-                    FilterChip(
-                        selected = selectedQuality == q,
-                        onClick = { selectedQuality = q },
-                        label = { Text(q.name) }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(DoxivaSpacing.md))
-
-            // Editing tools
-            Text("Edit & Protect", style = MaterialTheme.typography.titleMedium)
-            Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm),
-                verticalArrangement = Arrangement.spacedBy(DoxivaSpacing.xs)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 OutlinedButton(
                     enabled = currentPdfBytes != null && !isWorking,
-                    onClick = {
-                        val bytes = currentPdfBytes ?: return@OutlinedButton
-                        scope.launch {
-                            isWorking = true
-                            val order = (0 until pageCount).toList()
-                            val res = pdfService.editPdfPages(
-                                bytes,
-                                order,
-                                mapOf(currentPageIndex to 90)
-                            )
-                            if (res is AppResult.Success) {
-                                currentPdfBytes = res.data
-                                statusMessage = "Rotated page ${currentPageIndex + 1}"
-                            } else if (res is AppResult.Error) {
-                                errorMessage = res.error.message
-                            }
-                            isWorking = false
-                        }
-                    }
+                    onClick = { showSignatureDialog = true },
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Rotate Page")
+                    Text("Sign", maxLines = 1, softWrap = false)
                 }
-
-                OutlinedButton(
-                    enabled = currentPdfBytes != null && pageCount > 1 && !isWorking,
-                    onClick = {
-                        val bytes = currentPdfBytes ?: return@OutlinedButton
-                        scope.launch {
-                            isWorking = true
-                            val order = (0 until pageCount).filter { it != currentPageIndex }
-                            val res = pdfService.editPdfPages(bytes, order)
-                            if (res is AppResult.Success) {
-                                currentPdfBytes = res.data
-                                pageCount = order.size
-                                currentPageIndex = currentPageIndex.coerceAtMost(pageCount - 1)
-                                statusMessage = "Deleted page"
-                            } else if (res is AppResult.Error) {
-                                errorMessage = res.error.message
-                            }
-                            isWorking = false
-                        }
-                    }
-                ) {
-                    Icon(Icons.Outlined.Delete, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Delete Page")
-                }
-
                 OutlinedButton(
                     enabled = currentPdfBytes != null && !isWorking,
-                    onClick = { showSplitDialog = true }
+                    onClick = { showAnnotateDialog = true },
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Outlined.ContentCut, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Split")
+                    Text("Note", maxLines = 1, softWrap = false)
                 }
-
                 OutlinedButton(
                     enabled = currentPdfBytes != null && !isWorking,
                     onClick = {
@@ -504,64 +680,10 @@ fun PdfToolsScreen(
                             }
                             isWorking = false
                         }
-                    }
+                    },
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Outlined.Compress, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Compress")
-                }
-
-                OutlinedButton(
-                    enabled = currentPdfBytes != null && !isWorking,
-                    onClick = { showAnnotateDialog = true }
-                ) {
-                    Icon(Icons.Outlined.EditNote, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Annotate")
-                }
-
-                OutlinedButton(
-                    enabled = currentPdfBytes != null && !isWorking,
-                    onClick = { showSignatureDialog = true }
-                ) {
-                    Icon(Icons.Outlined.Draw, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Sign")
-                }
-
-                OutlinedButton(
-                    enabled = currentPdfBytes != null && !isWorking,
-                    onClick = { showPasswordDialog = true }
-                ) {
-                    Icon(Icons.Outlined.Lock, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Password")
-                }
-
-                OutlinedButton(
-                    enabled = currentPdfBytes != null && !isWorking,
-                    onClick = {
-                        val bytes = currentPdfBytes ?: return@OutlinedButton
-                        val docKey = documentId ?: "exports"
-                        scope.launch {
-                            isWorking = true
-                            val res = pdfService.exportPagesAsImages(bytes, asPng = false)
-                            if (res is AppResult.Success) {
-                                res.data.forEachIndexed { idx, imgBytes ->
-                                    val ref = DocumentStorageLayout.documentPdfRef(docKey, "page_${idx + 1}.jpg")
-                                    ByteArrayInputStream(imgBytes).use {
-                                        storageAdapter.save(ref, it, overwrite = true)
-                                    }
-                                }
-                                statusMessage = "Exported ${res.data.size} JPG page images locally"
-                            } else if (res is AppResult.Error) {
-                                errorMessage = res.error.message
-                            }
-                            isWorking = false
-                        }
-                    }
-                ) {
-                    Text("Export JPGs")
+                    Text("Shrink", maxLines = 1, softWrap = false)
                 }
             }
 
@@ -729,24 +851,14 @@ fun PdfToolsScreen(
     if (showSignatureDialog) {
         SignaturePadDialog(
             onConfirm = { pngBytes ->
-                val bytes = currentPdfBytes
                 showSignatureDialog = false
-                if (bytes != null) {
-                    scope.launch {
-                        isWorking = true
-                        val res = pdfService.addAnnotationsAndSignature(
-                            bytes,
-                            signature = PdfSignatureSpec(currentPageIndex, pngBytes)
-                        )
-                        if (res is AppResult.Success) {
-                            currentPdfBytes = res.data
-                            statusMessage = "Applied signature to page ${currentPageIndex + 1}"
-                        } else if (res is AppResult.Error) {
-                            errorMessage = res.error.message
-                        }
-                        isWorking = false
-                    }
-                }
+                pendingSignatureBytes = pngBytes
+                pendingSignatureBitmap = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
+                pendingSignaturePageIndex = currentPageIndex
+                sigX = 0.56f
+                sigY = 0.76f
+                sigWidth = 0.30f
+                statusMessage = "Drag signature on page, resize if needed, then tap Apply"
             },
             onDismiss = { showSignatureDialog = false }
         )

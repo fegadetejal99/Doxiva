@@ -102,6 +102,51 @@ class DocumentStorageCoordinator(
     }
 
     /**
+     * Re-processes a saved page non-destructively from its original image bytes,
+     * saving the updated processed image and thumbnail without modifying the original.
+     */
+    suspend fun updatePageProcessing(
+        page: DocumentPage,
+        processedBytes: ByteArray,
+        widthPx: Int?,
+        heightPx: Int?,
+        processingSettings: ImageProcessingSettings
+    ): AppResult<DocumentPage> {
+        val processedRef = DocumentStorageLayout.processedPageRef(page.documentId, page.id, "jpg")
+        val saveProcessed = ByteArrayInputStream(processedBytes).use { stream ->
+            storageAdapter.save(processedRef, stream, overwrite = true)
+        }
+        if (saveProcessed is AppResult.Error) {
+            return saveProcessed
+        }
+
+        if (thumbnailGenerator != null) {
+            val thumbResult = thumbnailGenerator.createJpegThumbnail(processedBytes)
+            if (thumbResult is AppResult.Success) {
+                val thumbRef = DocumentStorageLayout.pageThumbnailRef(page.documentId, page.id)
+                ByteArrayInputStream(thumbResult.data).use { thumbStream ->
+                    storageAdapter.save(thumbRef, thumbStream, overwrite = true)
+                }
+            } else if (thumbResult is AppResult.Error) {
+                logger?.w("DocumentStorage", "Thumbnail skipped for page ${page.id}: ${thumbResult.error.message}")
+            }
+        }
+
+        val updatedPage = page.copy(
+            processedImagePath = processedRef,
+            widthPx = widthPx ?: page.widthPx,
+            heightPx = heightPx ?: page.heightPx,
+            rotationDegrees = processingSettings.rotationDegrees,
+            processingSettingsJson = processingSettings.toJson()
+        )
+        val dbSave = pageRepository.savePages(page.documentId, listOf(updatedPage))
+        if (dbSave is AppResult.Error) {
+            return dbSave
+        }
+        return AppResult.Success(updatedPage)
+    }
+
+    /**
      * Permanently deletes a document's database record and its managed storage folder.
      */
     suspend fun permanentlyDeleteDocument(documentId: String): AppResult<Unit> {

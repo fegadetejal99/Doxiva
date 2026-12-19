@@ -30,6 +30,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import android.widget.Toast
+import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -93,10 +95,16 @@ import com.doxiva.core.data.repository.DocumentMetadataRepository
 import com.doxiva.core.data.repository.DocumentPageRepository
 import com.doxiva.core.data.repository.DocumentRepository
 import com.doxiva.core.data.repository.FolderRepository
+import com.doxiva.core.data.processing.DocumentImageProcessor
 import com.doxiva.core.data.reminder.DocumentReminderService
+import com.doxiva.core.data.scan.CapturedPageDraft
+import com.doxiva.core.data.scan.ImagePayload
+import com.doxiva.core.data.scan.ImageSourceReader
 import com.doxiva.core.data.storage.DocumentManagementCoordinator
+import com.doxiva.core.data.storage.DocumentStorageCoordinator
 import com.doxiva.core.model.Document
 import com.doxiva.core.model.DocumentPage
+import com.doxiva.core.model.ImageProcessingSettings
 import com.doxiva.core.storage.StorageAdapter
 import com.doxiva.core.ui.theme.DoxivaSpacing
 import kotlinx.coroutines.Dispatchers
@@ -116,6 +124,8 @@ fun DocumentDetailScreen(
     metadataRepository: DocumentMetadataRepository,
     storageAdapter: StorageAdapter,
     managementCoordinator: DocumentManagementCoordinator,
+    storageCoordinator: DocumentStorageCoordinator,
+    imageProcessor: DocumentImageProcessor,
     reminderService: DocumentReminderService,
     exportService: DocumentExportService,
     onBack: () -> Unit,
@@ -142,6 +152,9 @@ fun DocumentDetailScreen(
     var currentPageIndex by remember { mutableIntStateOf(0) }
     var isGridPages by remember { mutableStateOf(true) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var editingPage by remember { mutableStateOf<DocumentPage?>(null) }
+    var isSavingEdit by remember { mutableStateOf(false) }
+    var previewVersion by remember { mutableIntStateOf(0) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
@@ -282,6 +295,16 @@ fun DocumentDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (pages.isNotEmpty()) {
+                            CompactQuickActionButton(
+                                icon = Icons.Outlined.Crop,
+                                label = "Crop",
+                                onClick = {
+                                    editingPage = pages[currentPageIndex.coerceIn(0, pages.lastIndex)]
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                         CompactQuickActionButton(
                             icon = Icons.Outlined.Share,
                             label = "Export",
@@ -362,6 +385,7 @@ fun DocumentDetailScreen(
                     SquarePageGridItem(
                         page = page,
                         pageNumber = idx + 1,
+                        previewVersion = previewVersion,
                         storageAdapter = storageAdapter,
                         onClick = {
                             currentPageIndex = idx
@@ -393,6 +417,7 @@ fun DocumentDetailScreen(
                         page = pages[pageIdx],
                         pageNumber = pageIdx + 1,
                         totalPages = pages.size,
+                        previewVersion = previewVersion,
                         storageAdapter = storageAdapter
                     )
                 }
@@ -579,16 +604,105 @@ fun DocumentDetailScreen(
             }
         )
     }
+    val pageToEdit = editingPage
+    if (pageToEdit != null) {
+        val originalReader = remember(storageAdapter) {
+            object : ImageSourceReader {
+                override suspend fun readOriginalBytes(sourceUri: String): AppResult<ImagePayload> {
+                    return when (val res = storageAdapter.read(sourceUri)) {
+                        is AppResult.Success -> {
+                            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(res.data, 0, res.data.size, opts)
+                            val ext = sourceUri.substringAfterLast('.', "jpg").lowercase()
+                            AppResult.Success(
+                                ImagePayload(
+                                    bytes = res.data,
+                                    extension = ext,
+                                    widthPx = opts.outWidth.takeIf { it > 0 },
+                                    heightPx = opts.outHeight.takeIf { it > 0 }
+                                )
+                            )
+                        }
+                        is AppResult.Error -> res
+                    }
+                }
+            }
+        }
+        val initialSettings = remember(pageToEdit.id, pageToEdit.processingSettingsJson) {
+            ImageProcessingSettings.fromJson(pageToEdit.processingSettingsJson)
+                .copy(rotationDegrees = pageToEdit.rotationDegrees)
+        }
+        val draft = remember(pageToEdit.id, pageToEdit.originalImagePath, initialSettings) {
+            CapturedPageDraft(
+                id = pageToEdit.id,
+                sourceUri = pageToEdit.originalImagePath ?: pageToEdit.processedImagePath.orEmpty(),
+                widthPx = pageToEdit.widthPx,
+                heightPx = pageToEdit.heightPx,
+                processingSettings = initialSettings
+            )
+        }
+        val applySettingsToPages: (List<DocumentPage>, ImageProcessingSettings) -> Unit = { targets, newSettings ->
+            if (!isSavingEdit) {
+                scope.launch {
+                    isSavingEdit = true
+                    var failedMsg: String? = null
+                    for (target in targets) {
+                        val origRef = target.originalImagePath ?: target.processedImagePath
+                        if (origRef == null) continue
+                        when (val origRes = storageAdapter.read(origRef)) {
+                            is AppResult.Success -> {
+                                when (val procRes = imageProcessor.processImage(origRes.data, newSettings)) {
+                                    is AppResult.Success -> {
+                                        val saveRes = storageCoordinator.updatePageProcessing(
+                                            page = target,
+                                            processedBytes = procRes.data.bytes,
+                                            widthPx = procRes.data.widthPx,
+                                            heightPx = procRes.data.heightPx,
+                                            processingSettings = newSettings
+                                        )
+                                        if (saveRes is AppResult.Error) failedMsg = saveRes.error.message
+                                    }
+                                    is AppResult.Error -> failedMsg = procRes.error.message
+                                }
+                            }
+                            is AppResult.Error -> failedMsg = origRes.error.message
+                        }
+                    }
+                    previewVersion++
+                    currentDoc?.let { doc ->
+                        val updatedDoc = doc.copy(updatedAt = System.currentTimeMillis())
+                        documentRepository.save(updatedDoc)
+                        document = updatedDoc
+                    }
+                    isSavingEdit = false
+                    editingPage = null
+                    if (failedMsg != null) {
+                        Toast.makeText(context, failedMsg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+        PageEnhanceEditor(
+            page = draft,
+            imageReader = originalReader,
+            imageProcessor = imageProcessor,
+            initialCropMode = true,
+            onApplyToPage = { newSettings -> applySettingsToPages(listOf(pageToEdit), newSettings) },
+            onApplyToAll = { newSettings -> applySettingsToPages(pages, newSettings) },
+            onDismiss = { if (!isSavingEdit) editingPage = null }
+        )
+    }
 }
 
 @Composable
 private fun SquarePageGridItem(
     page: DocumentPage,
     pageNumber: Int,
+    previewVersion: Int,
     storageAdapter: StorageAdapter,
     onClick: () -> Unit
 ) {
-    val bitmap by produceState<Bitmap?>(initialValue = null, page.id, page.processedImagePath, page.originalImagePath) {
+    val bitmap by produceState<Bitmap?>(initialValue = null, page.id, page.processedImagePath, page.originalImagePath, previewVersion) {
         val ref = page.processedImagePath ?: page.originalImagePath ?: return@produceState
         val bytesRes = storageAdapter.read(ref)
         if (bytesRes is AppResult.Success) {
@@ -679,6 +793,7 @@ private fun DocumentPagePreviewItem(
     page: DocumentPage,
     pageNumber: Int,
     totalPages: Int,
+    previewVersion: Int,
     storageAdapter: StorageAdapter
 ) {
     var loadError by remember(page.id) { mutableStateOf<String?>(null) }
@@ -687,7 +802,7 @@ private fun DocumentPagePreviewItem(
     var offsetX by remember(page.id) { mutableFloatStateOf(0f) }
     var offsetY by remember(page.id) { mutableFloatStateOf(0f) }
 
-    val bitmap by produceState<Bitmap?>(initialValue = null, page.id, page.processedImagePath, page.originalImagePath) {
+    val bitmap by produceState<Bitmap?>(initialValue = null, page.id, page.processedImagePath, page.originalImagePath, previewVersion) {
         isLoading = true
         loadError = null
         val ref = page.processedImagePath ?: page.originalImagePath

@@ -2,6 +2,7 @@ package com.doxiva.app.screens
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -143,7 +144,16 @@ fun PageEnhanceEditor(
         value = withContext(Dispatchers.Default) {
             if (isEditingCrop || compareOriginal) {
                 val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                val rot = ((settings.rotationDegrees % 360) + 360) % 360
+                if (decoded != null && rot != 0) {
+                    val m = Matrix().apply { postRotate(rot.toFloat()) }
+                    val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+                    if (rotated !== decoded) decoded.recycle()
+                    rotated
+                } else {
+                    decoded
+                }
             } else {
                 val res = imageProcessor.processImage(bytes, settings, maxDimensionPx = 1024)
                 if (res is AppResult.Success) {
@@ -225,12 +235,15 @@ fun PageEnhanceEditor(
                             modifier = Modifier.fillMaxSize()
                         )
                         if (isEditingCrop) {
+                            val normRot = ((settings.rotationDegrees % 360) + 360) % 360
+                            val displayQuad = rotateQuadCW(settings.cropQuad, normRot)
                             QuadCropOverlay(
-                                quad = settings.cropQuad,
+                                quad = displayQuad,
                                 bitmap = previewBitmap!!,
-                                onQuadChange = { updated ->
+                                onQuadChange = { updatedDisplayQuad ->
                                     hasEditedCrop = true
-                                    settings = settings.copy(cropQuad = updated)
+                                    val unrotated = rotateQuadCW(updatedDisplayQuad, (360 - normRot) % 360)
+                                    settings = settings.copy(cropQuad = unrotated)
                                 }
                             )
                         } else {
@@ -517,6 +530,37 @@ private fun AdjustmentSlider(
         )
     }
 }
+
+private fun rotatePointCW(p: NormalizedPoint, degrees: Int): NormalizedPoint =
+    when (((degrees % 360) + 360) % 360) {
+        90 -> NormalizedPoint(1f - p.y, p.x).clamped()
+        180 -> NormalizedPoint(1f - p.x, 1f - p.y).clamped()
+        270 -> NormalizedPoint(p.y, 1f - p.x).clamped()
+        else -> p
+    }
+
+private fun rotateQuadCW(q: DocumentQuad, degrees: Int): DocumentQuad =
+    when (((degrees % 360) + 360) % 360) {
+        90 -> DocumentQuad(
+            topLeft = rotatePointCW(q.bottomLeft, 90),
+            topRight = rotatePointCW(q.topLeft, 90),
+            bottomRight = rotatePointCW(q.topRight, 90),
+            bottomLeft = rotatePointCW(q.bottomRight, 90)
+        )
+        180 -> DocumentQuad(
+            topLeft = rotatePointCW(q.bottomRight, 180),
+            topRight = rotatePointCW(q.bottomLeft, 180),
+            bottomRight = rotatePointCW(q.topLeft, 180),
+            bottomLeft = rotatePointCW(q.topRight, 180)
+        )
+        270 -> DocumentQuad(
+            topLeft = rotatePointCW(q.topRight, 270),
+            topRight = rotatePointCW(q.bottomRight, 270),
+            bottomRight = rotatePointCW(q.bottomLeft, 270),
+            bottomLeft = rotatePointCW(q.topLeft, 270)
+        )
+        else -> q
+    }
 
 @Composable
 private fun QuadCropOverlay(

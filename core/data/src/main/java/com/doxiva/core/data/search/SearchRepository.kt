@@ -183,7 +183,10 @@ class LocalSearchRepository(
                     val customFields = metadataDao.getCustomFields(entity.id)
                     val category = structured?.category ?: entity.category
                     val issuer = structured?.issuer
-                    val tags = entity.tags
+                    val recipient = structured?.recipient
+                    val refNumbers = listOfNotNull(structured?.referenceNumber, structured?.accountOrPolicyNumber)
+                        .joinToString(" ")
+                    val tags = (entity.tags + (structured?.tags ?: emptyList())).distinct()
                     val customText = customFields.joinToString(" ") { "${it.key} ${it.value}" }
                     val folderName = entity.folderId?.let { folderDao.getById(it)?.name }
                     val groupNames = groupDao.getGroupsForDocument(entity.id).joinToString(" ") { it.name }
@@ -193,6 +196,8 @@ class LocalSearchRepository(
                     val haystack = listOfNotNull(
                         entity.title,
                         issuer,
+                        recipient,
+                        refNumbers.takeIf { it.isNotBlank() },
                         category,
                         tags.joinToString(" "),
                         customText,

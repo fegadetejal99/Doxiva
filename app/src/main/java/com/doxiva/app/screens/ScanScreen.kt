@@ -43,16 +43,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -128,6 +131,7 @@ fun ScanScreen(
     imageReader: ImageSourceReader,
     imageProcessor: DocumentImageProcessor,
     pdfPageImporter: PdfPageImporter,
+    targetFolderId: String? = null,
     onClose: () -> Unit,
     onSaved: () -> Unit
 ) {
@@ -214,6 +218,11 @@ fun ScanScreen(
                 if (allNew.isNotEmpty()) {
                     sessionManager.addPages(allNew)
                     step = CaptureStep.REVIEW
+                    if (imageDrafts.size == 1 && pdfDrafts.isEmpty()) {
+                        val imported = imageDrafts.first()
+                        scope.launch { sessionManager.autoDetectBoundaries(imported.id) }
+                        editingPageId = imported.id
+                    }
                 }
                 if (errors.isNotEmpty()) {
                     cameraError = errors.first()
@@ -331,6 +340,8 @@ fun ScanScreen(
                         title = state.title,
                         isSaving = state.isSaving,
                         errorMessage = state.errorMessage,
+                        imageReader = imageReader,
+                        imageProcessor = imageProcessor,
                         onTitleChange = sessionManager::setTitle,
                         onMoveLeft = { index -> sessionManager.movePage(index, index - 1) },
                         onMoveRight = { index -> sessionManager.movePage(index, index + 1) },
@@ -352,6 +363,7 @@ fun ScanScreen(
                             step = CaptureStep.CAMERA
                         },
                         onAddFromGallery = openGallery,
+                        onAddFromPdf = openPdfPicker,
                         onSave = {
                             scope.launch {
                                 val dups = sessionManager.findPossibleDuplicates()
@@ -359,7 +371,10 @@ fun ScanScreen(
                                     duplicateWarningTitles = dups.map { it.title }
                                 } else {
                                     val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
-                                    val result = sessionManager.saveSession(defaultTitle = "Scan $timestamp")
+                                    val result = sessionManager.saveSession(
+                                        defaultTitle = "Scan $timestamp",
+                                        folderId = targetFolderId
+                                    )
                                     if (result is AppResult.Success) {
                                         sessionCacheDir.listFiles()?.forEach { it.delete() }
                                         onSaved()
@@ -403,7 +418,10 @@ fun ScanScreen(
                     duplicateWarningTitles = null
                     scope.launch {
                         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
-                        val result = sessionManager.saveSession(defaultTitle = "Scan $timestamp")
+                        val result = sessionManager.saveSession(
+                            defaultTitle = "Scan $timestamp",
+                            folderId = targetFolderId
+                        )
                         if (result is AppResult.Success) {
                             sessionCacheDir.listFiles()?.forEach { it.delete() }
                             onSaved()
@@ -666,6 +684,8 @@ private fun ReviewPagesStep(
     title: String,
     isSaving: Boolean,
     errorMessage: String?,
+    imageReader: ImageSourceReader,
+    imageProcessor: DocumentImageProcessor,
     onTitleChange: (String) -> Unit,
     onMoveLeft: (Int) -> Unit,
     onMoveRight: (Int) -> Unit,
@@ -676,86 +696,280 @@ private fun ReviewPagesStep(
     onRemovePage: (String) -> Unit,
     onAddFromCamera: () -> Unit,
     onAddFromGallery: () -> Unit,
+    onAddFromPdf: () -> Unit,
     onSave: () -> Unit
 ) {
+    var selectedPageIndex by remember { mutableIntStateOf(0) }
+    var showAddMenu by remember { mutableStateOf(false) }
+
+    val safeIndex = selectedPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+    val selectedPage = pages.getOrNull(safeIndex)
+
+    val heroBitmap by produceState<Bitmap?>(
+        initialValue = null,
+        selectedPage?.id,
+        selectedPage?.sourceUri,
+        selectedPage?.processingSettings
+    ) {
+        val page = selectedPage ?: return@produceState
+        val bytesRes = imageReader.readOriginalBytes(page.sourceUri)
+        if (bytesRes !is AppResult.Success) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            if (!page.processingSettings.isIdentity) {
+                val processed = imageProcessor.processImage(bytesRes.data.bytes, page.processingSettings, maxDimensionPx = 1024)
+                if (processed is AppResult.Success) {
+                    BitmapFactory.decodeByteArray(processed.data.bytes, 0, processed.data.bytes.size)
+                } else {
+                    BitmapFactory.decodeByteArray(bytesRes.data.bytes, 0, bytesRes.data.bytes.size)
+                }
+            } else {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                BitmapFactory.decodeByteArray(bytesRes.data.bytes, 0, bytesRes.data.bytes.size, opts)
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(DoxivaSpacing.md),
-        verticalArrangement = Arrangement.SpaceBetween
+            .padding(horizontal = DoxivaSpacing.md, vertical = DoxivaSpacing.sm),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            OutlinedTextField(
-                value = title,
-                onValueChange = onTitleChange,
-                label = { Text("Document name") },
-                placeholder = { Text("Leave blank for timestamp name") },
-                singleLine = true,
+        OutlinedTextField(
+            value = title,
+            onValueChange = onTitleChange,
+            placeholder = { Text("Document name (optional)") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (errorMessage != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
-            )
+            ) {
+                Text(
+                    text = errorMessage,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(DoxivaSpacing.sm)
+                )
+            }
+        }
 
-            Spacer(modifier = Modifier.height(DoxivaSpacing.md))
+        // Large clean hero preview of the selected page
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable(enabled = selectedPage != null) {
+                    selectedPage?.let { onEnhancePage(it.id) }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            if (heroBitmap != null) {
+                Image(
+                    bitmap = heroBitmap!!.asImageBitmap(),
+                    contentDescription = "Page ${safeIndex + 1}",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+            }
 
-            if (errorMessage != null) {
+            if (pages.isNotEmpty()) {
                 Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.6f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
                 ) {
                     Text(
-                        text = errorMessage,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(DoxivaSpacing.sm)
-                    )
-                }
-                Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
-            }
-
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.md),
-                contentPadding = PaddingValues(vertical = DoxivaSpacing.sm)
-            ) {
-                itemsIndexed(pages, key = { _, page -> page.id }) { index, page ->
-                    PagePreviewCard(
-                        page = page,
-                        pageNumber = index + 1,
-                        canMoveLeft = index > 0,
-                        canMoveRight = index < pages.lastIndex,
-                        onMoveLeft = { onMoveLeft(index) },
-                        onMoveRight = { onMoveRight(index) },
-                        onRetake = { onRetakePage(page.id) },
-                        onRotate = { onRotatePage(page.id) },
-                        onDuplicate = { onDuplicatePage(page.id) },
-                        onEnhance = { onEnhancePage(page.id) },
-                        onDelete = { onRemovePage(page.id) }
+                        text = "${safeIndex + 1} / ${pages.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(DoxivaSpacing.md))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)
-            ) {
-                OutlinedButton(
-                    onClick = onAddFromCamera,
-                    enabled = !isSaving,
-                    modifier = Modifier.weight(1f)
+            if (pages.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Outlined.AddAPhoto, contentDescription = null)
-                    Spacer(modifier = Modifier.width(DoxivaSpacing.xs))
-                    Text("Add Scan")
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                        tonalElevation = 2.dp
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                enabled = safeIndex > 0,
+                                onClick = {
+                                    onMoveLeft(safeIndex)
+                                    selectedPageIndex = (safeIndex - 1).coerceAtLeast(0)
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = "Move page left",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text(
+                                text = "Reorder",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            IconButton(
+                                enabled = safeIndex < pages.lastIndex,
+                                onClick = {
+                                    onMoveRight(safeIndex)
+                                    selectedPageIndex = (safeIndex + 1).coerceAtMost(pages.lastIndex)
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ArrowForward,
+                                    contentDescription = "Move page right",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
                 }
-                OutlinedButton(
-                    onClick = onAddFromGallery,
-                    enabled = !isSaving,
-                    modifier = Modifier.weight(1f)
+            }
+        }
+
+        // Uniform 5-action toolbar for the selected page
+        if (selectedPage != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Outlined.PhotoLibrary, contentDescription = null)
-                    Spacer(modifier = Modifier.width(DoxivaSpacing.xs))
-                    Text("Add Photos")
+                    ReviewActionItem(
+                        icon = Icons.Outlined.Crop,
+                        label = "Crop",
+                        onClick = { onEnhancePage(selectedPage.id) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReviewActionItem(
+                        icon = Icons.AutoMirrored.Outlined.RotateRight,
+                        label = "Rotate",
+                        onClick = { onRotatePage(selectedPage.id) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReviewActionItem(
+                        icon = Icons.Outlined.Refresh,
+                        label = "Retake",
+                        onClick = { onRetakePage(selectedPage.id) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReviewActionItem(
+                        icon = Icons.Outlined.ContentCopy,
+                        label = "Copy",
+                        onClick = { onDuplicatePage(selectedPage.id) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReviewActionItem(
+                        icon = Icons.Outlined.Delete,
+                        label = "Delete",
+                        tint = MaterialTheme.colorScheme.error,
+                        onClick = { onRemovePage(selectedPage.id) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Thumbnail strip + Add tile
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            itemsIndexed(pages, key = { _, page -> page.id }) { index, page ->
+                ReviewThumbnailTile(
+                    page = page,
+                    pageNumber = index + 1,
+                    selected = index == safeIndex,
+                    onClick = { selectedPageIndex = index }
+                )
+            }
+            item {
+                Box(
+                    modifier = Modifier
+                        .width(52.dp)
+                        .height(68.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                        .clickable(enabled = !isSaving) { showAddMenu = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = "Add page",
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Add",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    androidx.compose.material3.DropdownMenu(
+                        expanded = showAddMenu,
+                        onDismissRequest = { showAddMenu = false }
+                    ) {
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("Scan with Camera") },
+                            onClick = {
+                                showAddMenu = false
+                                onAddFromCamera()
+                            }
+                        )
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("Import Images") },
+                            onClick = {
+                                showAddMenu = false
+                                onAddFromGallery()
+                            }
+                        )
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("Import PDF") },
+                            onClick = {
+                                showAddMenu = false
+                                onAddFromPdf()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -765,17 +979,17 @@ private fun ReviewPagesStep(
             enabled = !isSaving && pages.isNotEmpty(),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp),
-            shape = RoundedCornerShape(14.dp)
+                .height(48.dp),
+            shape = RoundedCornerShape(12.dp)
         ) {
             if (isSaving) {
                 CircularProgressIndicator(
                     color = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp
                 )
                 Spacer(modifier = Modifier.width(DoxivaSpacing.sm))
-                Text("Saving...")
+                Text("Saving…")
             } else {
                 Text("Save Document (${pages.size} ${if (pages.size == 1) "page" else "pages"})")
             }
@@ -784,98 +998,78 @@ private fun ReviewPagesStep(
 }
 
 @Composable
-private fun PagePreviewCard(
+internal fun ReviewActionItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun ReviewThumbnailTile(
     page: CapturedPageDraft,
     pageNumber: Int,
-    canMoveLeft: Boolean,
-    canMoveRight: Boolean,
-    onMoveLeft: () -> Unit,
-    onMoveRight: () -> Unit,
-    onRetake: () -> Unit,
-    onRotate: () -> Unit,
-    onDuplicate: () -> Unit,
-    onEnhance: () -> Unit,
-    onDelete: () -> Unit
+    selected: Boolean,
+    onClick: () -> Unit
 ) {
     val context = LocalContext.current
     val bitmap by produceState<Bitmap?>(initialValue = null, page.sourceUri) {
-        value = loadDownsampledBitmap(context, page.sourceUri, maxDim = 480)
+        value = loadDownsampledBitmap(context, page.sourceUri, maxDim = 200)
     }
 
-    Card(
+    Box(
         modifier = Modifier
-            .width(210.dp)
+            .width(52.dp)
+            .height(68.dp)
+            .clip(RoundedCornerShape(8.dp))
             .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outline,
-                shape = RoundedCornerShape(14.dp)
-            ),
-        shape = RoundedCornerShape(14.dp)
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(8.dp)
+            )
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Column(modifier = Modifier.padding(DoxivaSpacing.sm)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(260.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable(onClick = onEnhance),
-                contentAlignment = Alignment.Center
-            ) {
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap!!.asImageBitmap(),
-                        contentDescription = "Page $pageNumber",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                }
-
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp)
-                ) {
-                    Text(
-                        text = "Page $pageNumber",
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                IconButton(onClick = onMoveLeft, enabled = canMoveLeft) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Move left")
-                }
-                IconButton(onClick = onRetake) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Retake page")
-                }
-                IconButton(onClick = onRotate) {
-                    Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = "Rotate page")
-                }
-                IconButton(onClick = onDuplicate) {
-                    Icon(Icons.Outlined.ContentCopy, contentDescription = "Duplicate page")
-                }
-                IconButton(onClick = onEnhance) {
-                    Icon(Icons.Outlined.AutoFixHigh, contentDescription = "Enhance & crop")
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Outlined.Delete, contentDescription = "Delete page")
-                }
-                IconButton(onClick = onMoveRight, enabled = canMoveRight) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "Move right")
-                }
-            }
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap!!.asImageBitmap(),
+                contentDescription = "Page $pageNumber",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Surface(
+            color = if (selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.6f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+            Text(
+                text = pageNumber.toString().padStart(2, '0'),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+            )
         }
     }
 }

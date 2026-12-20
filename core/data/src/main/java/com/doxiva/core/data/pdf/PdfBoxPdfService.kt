@@ -308,16 +308,32 @@ class PdfBoxPdfService(
                         ).use { stream ->
                             when (note.type) {
                                 PdfAnnotationType.TEXT -> {
-                                    if (note.text.isNotBlank()) {
+                                    val cleanText = note.text.replace("\n", " ").trim()
+                                    if (cleanText.isNotEmpty()) {
+                                        val fontSize = (box.width * 0.026f).coerceIn(12f, 22f)
+                                        val padX = fontSize * 0.45f
+                                        val padY = fontSize * 0.35f
+                                        val textW = (PDType1Font.HELVETICA_BOLD.getStringWidth(cleanText) / 1000f) * fontSize
+                                        val bgH = fontSize + padY * 2f
+                                        // Subtle light badge so text stays readable on dark or busy scans
+                                        val gs = PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = 0.88f }
+                                        stream.setGraphicsStateParameters(gs)
+                                        stream.setNonStrokingColor(255, 255, 255)
+                                        stream.addRect(x, y, textW + padX * 2f, bgH)
+                                        stream.fill()
+
+                                        val gsText = PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = 1.0f }
+                                        stream.setGraphicsStateParameters(gsText)
+                                        stream.setNonStrokingColor(15, 23, 42)
                                         stream.beginText()
-                                        stream.setFont(PDType1Font.HELVETICA_BOLD, 12f)
-                                        stream.newLineAtOffset(x, y)
-                                        stream.showText(note.text.replace("\n", " "))
+                                        stream.setFont(PDType1Font.HELVETICA_BOLD, fontSize)
+                                        stream.newLineAtOffset(x + padX, y + padY + fontSize * 0.12f)
+                                        stream.showText(cleanText)
                                         stream.endText()
                                     }
                                 }
                                 PdfAnnotationType.HIGHLIGHT -> {
-                                    val gs = PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = 0.35f }
+                                    val gs = PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = 0.45f }
                                     stream.setGraphicsStateParameters(gs)
                                     stream.setNonStrokingColor(255, 235, 59)
                                     stream.addRect(x, y, w, h)
@@ -325,7 +341,7 @@ class PdfBoxPdfService(
                                 }
                                 PdfAnnotationType.UNDERLINE -> {
                                     stream.setStrokingColor(220, 38, 38)
-                                    stream.setLineWidth(2f)
+                                    stream.setLineWidth((box.height * 0.004f).coerceIn(2.5f, 5f))
                                     stream.moveTo(x, y)
                                     stream.lineTo(x + w, y)
                                     stream.stroke()

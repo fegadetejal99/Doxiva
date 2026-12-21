@@ -68,15 +68,20 @@ object DoxivaRoute {
     const val DOCUMENTS = "documents"
     const val FOLDERS = "folders"
     const val SETTINGS = "settings"
-    const val SCAN = "scan?folderId={folderId}"
+    const val SCAN = "scan?folderId={folderId}&appendDocId={appendDocId}"
     const val PDF_TOOLS = "pdf_tools?docId={docId}"
     const val DOCUMENT_DETAIL = "document_detail/{docId}"
     const val GROUPS = "groups"
     const val GROUP_DETAIL = "group_detail/{groupId}"
     const val SEARCH = "search"
 
-    fun scan(folderId: String? = null): String =
-        if (folderId != null) "scan?folderId=${Uri.encode(folderId)}" else "scan"
+    fun scan(folderId: String? = null, appendDocId: String? = null): String {
+        val params = buildList {
+            if (folderId != null) add("folderId=${Uri.encode(folderId)}")
+            if (appendDocId != null) add("appendDocId=${Uri.encode(appendDocId)}")
+        }
+        return if (params.isEmpty()) "scan" else "scan?${params.joinToString("&")}"
+    }
 
     fun pdfTools(documentId: String? = null): String =
         if (documentId != null) "pdf_tools?docId=$documentId" else "pdf_tools"
@@ -315,12 +320,21 @@ fun DoxivaAppShell(
                         type = NavType.StringType
                         nullable = true
                         defaultValue = null
+                    },
+                    navArgument("appendDocId") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
                     }
                 )
             ) { backStackEntry ->
                 val rawFolderId = backStackEntry.arguments?.getString("folderId")
                 val targetFolderId = rawFolderId
                     ?.takeIf { it.isNotBlank() && it != "{folderId}" }
+                    ?.let { Uri.decode(it) }
+                val rawAppendId = backStackEntry.arguments?.getString("appendDocId")
+                val appendDocId = rawAppendId
+                    ?.takeIf { it.isNotBlank() && it != "{appendDocId}" }
                     ?.let { Uri.decode(it) }
                 val sessionManager = remember(container) { container.createScanSessionManager() }
                 ScanScreen(
@@ -329,10 +343,61 @@ fun DoxivaAppShell(
                     imageProcessor = container.documentImageProcessor,
                     pdfPageImporter = container.pdfPageImporter,
                     targetFolderId = targetFolderId,
+                    appendMode = appendDocId != null,
+                    onAppendPages = if (appendDocId != null) {
+                        { drafts ->
+                            val docRes = container.documentRepository.getById(appendDocId)
+                            val existingPagesRes = container.documentPageRepository.getByDocument(appendDocId)
+                            if (docRes is AppResult.Success && docRes.data != null && existingPagesRes is AppResult.Success) {
+                                val doc = docRes.data!!
+                                var nextOrder = (existingPagesRes.data.maxOfOrNull { it.pageOrder } ?: 0) + 1
+                                var added = 0
+                                for (draft in drafts) {
+                                    val payloadRes = container.imageSourceReader.readOriginalBytes(draft.sourceUri)
+                                    if (payloadRes is AppResult.Success) {
+                                        val payload = payloadRes.data
+                                        val procResult = if (!draft.processingSettings.isIdentity) {
+                                            container.documentImageProcessor.processImage(
+                                                payload.bytes,
+                                                draft.processingSettings
+                                            ) as? AppResult.Success
+                                        } else null
+                                        val savedPage = container.documentStorageCoordinator.savePageOriginal(
+                                            documentId = appendDocId,
+                                            pageId = draft.id,
+                                            pageOrder = nextOrder++,
+                                            imageBytes = payload.bytes,
+                                            extension = payload.extension,
+                                            widthPx = procResult?.data?.widthPx ?: payload.widthPx,
+                                            heightPx = procResult?.data?.heightPx ?: payload.heightPx,
+                                            processedBytes = procResult?.data?.bytes,
+                                            processingSettings = draft.processingSettings
+                                        )
+                                        if (savedPage is AppResult.Success) added++
+                                    }
+                                }
+                                if (added == 0) {
+                                    AppResult.Error(com.doxiva.core.common.AppError.Storage("Failed to add pages"))
+                                } else {
+                                    container.documentRepository.save(
+                                        doc.copy(
+                                            pageCount = existingPagesRes.data.size + added,
+                                            updatedAt = System.currentTimeMillis()
+                                        )
+                                    )
+                                    AppResult.Success(Unit)
+                                }
+                            } else {
+                                AppResult.Error(com.doxiva.core.common.AppError.NotFound("Document not found"))
+                            }
+                        }
+                    } else null,
                     onClose = { navController.popBackStack() },
                     onSaved = {
                         navController.popBackStack()
-                        navigateTopLevel(DoxivaRoute.DOCUMENTS)
+                        if (appendDocId == null) {
+                            navigateTopLevel(DoxivaRoute.DOCUMENTS)
+                        }
                     }
                 )
             }
@@ -373,7 +438,8 @@ fun DoxivaAppShell(
                     storageCoordinator = container.documentStorageCoordinator,
                     imageProcessor = container.documentImageProcessor,
                     onBack = { navController.popBackStack() },
-                    onOpenPdfTools = { id -> navController.navigate(DoxivaRoute.pdfTools(id)) }
+                    onOpenPdfTools = { id -> navController.navigate(DoxivaRoute.pdfTools(id)) },
+                    onAddPages = { id -> navController.navigate(DoxivaRoute.scan(appendDocId = id)) }
                 )
             }
             composable(

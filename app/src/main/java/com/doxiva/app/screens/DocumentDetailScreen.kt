@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -489,12 +490,11 @@ fun DocumentDetailScreen(
                 }
             }
         } else {
-            val pagerState = rememberPagerState(
-                initialPage = currentPageIndex.coerceIn(0, pages.lastIndex),
-                pageCount = { pages.size }
+            val listState = rememberLazyListState(
+                initialFirstVisibleItemIndex = currentPageIndex.coerceIn(0, pages.lastIndex)
             )
-            LaunchedEffect(pagerState.currentPage) {
-                currentPageIndex = pagerState.currentPage
+            LaunchedEffect(listState.firstVisibleItemIndex) {
+                currentPageIndex = listState.firstVisibleItemIndex
             }
             Box(
                 modifier = Modifier
@@ -502,18 +502,26 @@ fun DocumentDetailScreen(
                     .padding(innerPadding)
                     .padding(horizontal = DoxivaSpacing.sm, vertical = DoxivaSpacing.xs)
             ) {
-                HorizontalPager(
-                    state = pagerState,
+                LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    pageSpacing = 12.dp
-                ) { pageIdx ->
-                    DocumentPagePreviewItem(
-                        page = pages[pageIdx],
-                        pageNumber = pageIdx + 1,
-                        totalPages = pages.size,
-                        previewVersion = previewVersion,
-                        storageAdapter = storageAdapter
-                    )
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    itemsIndexed(pages, key = { _, p -> p.id }) { pageIdx, page ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(0.75f)
+                        ) {
+                            DocumentPagePreviewItem(
+                                page = page,
+                                pageNumber = pageIdx + 1,
+                                totalPages = pages.size,
+                                previewVersion = previewVersion,
+                                storageAdapter = storageAdapter
+                            )
+                        }
+                    }
                 }
                 if (pages.size > 1) {
                     Surface(
@@ -525,7 +533,7 @@ fun DocumentDetailScreen(
                             .padding(bottom = 12.dp)
                     ) {
                         Text(
-                            text = "${pagerState.currentPage + 1} / ${pages.size}",
+                            text = "${listState.firstVisibleItemIndex + 1} / ${pages.size}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)

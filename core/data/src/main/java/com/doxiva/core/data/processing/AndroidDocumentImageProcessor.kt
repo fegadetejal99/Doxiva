@@ -49,7 +49,7 @@ class AndroidDocumentImageProcessor(
                 return@withContext AppResult.Error(AppError.Validation("Empty image data"))
             }
             runCatching {
-                val bitmap = decodeBoundedBitmap(imageBytes, maxDim = 256)
+                val bitmap = decodeBoundedBitmap(imageBytes, maxDim = 320)
                     ?: return@withContext AppResult.Error(AppError.Validation("Unable to decode image"))
                 try {
                     detectQuadFromBitmap(bitmap)
@@ -73,15 +73,39 @@ class AndroidDocumentImageProcessor(
 
         runCatching {
             val targetMaxDim = maxDimensionPx ?: MAX_EXPORT_DIMENSION_PX
-            var working = decodeBoundedBitmap(imageBytes, maxDim = targetMaxDim)
+            // Decode at higher resolution when cropping so the cropped card/page itself retains full HD detail.
+            val decodeMaxDim = if (!settings.cropQuad.isFullFrame()) {
+                val q = settings.cropQuad
+                val qMinX = minOf(q.topLeft.x, q.topRight.x, q.bottomRight.x, q.bottomLeft.x)
+                val qMaxX = maxOf(q.topLeft.x, q.topRight.x, q.bottomRight.x, q.bottomLeft.x)
+                val qMinY = minOf(q.topLeft.y, q.topRight.y, q.bottomRight.y, q.bottomLeft.y)
+                val qMaxY = maxOf(q.topLeft.y, q.topRight.y, q.bottomRight.y, q.bottomLeft.y)
+                val cropFrac = max(0.20f, min(qMaxX - qMinX, qMaxY - qMinY))
+                min(MAX_DECODE_FOR_CROP_PX, (targetMaxDim / cropFrac).roundToInt().coerceAtLeast(targetMaxDim))
+            } else {
+                targetMaxDim
+            }
+            var working = decodeBoundedBitmap(imageBytes, maxDim = decodeMaxDim)
                 ?: return@withContext AppResult.Error(AppError.Validation("Unable to decode image"))
 
-            // 1. Perspective crop & warp
+            // 1. Perspective crop & warp (performed at high resolution before final resize)
             if (!settings.cropQuad.isFullFrame()) {
                 val warped = warpPerspective(working, settings.cropQuad)
                 if (warped !== working) {
                     working.recycle()
                     working = warped
+                }
+            }
+
+            // Resize warped result down to targetMaxDim only if it exceeds the requested cap
+            if (max(working.width, working.height) > targetMaxDim) {
+                val s = targetMaxDim.toFloat() / max(working.width, working.height).toFloat()
+                val rw = max(1, (working.width * s).roundToInt())
+                val rh = max(1, (working.height * s).roundToInt())
+                val resized = Bitmap.createScaledBitmap(working, rw, rh, true)
+                if (resized !== working) {
+                    working.recycle()
+                    working = resized
                 }
             }
 
@@ -121,9 +145,8 @@ class AndroidDocumentImageProcessor(
                     source = working,
                     shadowLift = effective.shadows,
                     whitening = effective.backgroundWhitening,
-                    removeColorCast = effective.mode == EnhancementMode.MAGIC_COLOR ||
-                        effective.mode == EnhancementMode.CLEAN_DOCUMENT ||
-                        effective.mode == EnhancementMode.AUTO_ENHANCE
+                    removeColorCast = effective.mode == EnhancementMode.CLEAN_DOCUMENT,
+                    plainWhiteMode = effective.mode == EnhancementMode.CLEAN_DOCUMENT
                 )
                 if (corrected !== working) {
                     working.recycle()
@@ -142,6 +165,14 @@ class AndroidDocumentImageProcessor(
                 EnhancementMode.GRAYSCALE -> {
                     val tone = applyToneAndColor(working, effective.copy(saturation = 0f))
                     tone
+                }
+                EnhancementMode.RESTORE_LINES -> {
+                    val w = working.width
+                    val h = working.height
+                    val px = IntArray(w * h)
+                    working.getPixels(px, 0, w, 0, 0, w, h)
+                    val restored = DocumentImageEnhancer.enhanceFaintLinesSelectively(px, w, h)
+                    Bitmap.createBitmap(restored, w, h, Bitmap.Config.ARGB_8888)
                 }
                 else -> applyToneAndColor(working, effective)
             }
@@ -180,21 +211,22 @@ class AndroidDocumentImageProcessor(
         val isLowContrast = (stats.p90Luma - stats.p10Luma) < 95f
         val isBright = stats.p90Luma > 238f
 
-        val autoExposure = if (base.exposure != 0f) base.exposure else if (isDark) 0.28f else 0f
-        val autoContrast = if (base.contrast != 1f) base.contrast else if (isLowContrast) 1.28f else 1.14f
-        val autoHighlights = if (base.highlights != 0f) base.highlights else if (isBright) -0.18f else 0f
+        val autoExposure = if (base.exposure != 0f) base.exposure else if (isDark) 0.20f else 0f
+        val autoContrast = if (base.contrast != 1f) base.contrast else if (isLowContrast) 1.24f else 1.15f
+        val autoHighlights = if (base.highlights != 0f) base.highlights else if (isBright) -0.10f else 0f
+        // Remove shadows via luminance-only leveling while retaining the document's original colors
+        // (e.g. PAN card sky-blue tint, hologram, natural portrait skin tones).
         val autoShadows = if (base.shadows != 0f) base.shadows else {
-            (0.35f + stats.illuminationUnevenness * 0.5f).coerceIn(0.35f, 0.85f)
+            (0.45f + stats.illuminationUnevenness * 0.35f).coerceIn(0.45f, 0.78f)
         }
         val autoWhitening = if (base.backgroundWhitening != 0f) base.backgroundWhitening else {
-            (0.45f + stats.illuminationUnevenness * 0.4f).coerceIn(0.45f, 0.85f)
+            (0.28f + stats.illuminationUnevenness * 0.22f).coerceIn(0.28f, 0.50f)
         }
-        val autoTemp = if (base.temperature != 0f) base.temperature else {
-            // Counteract warm/yellow paper tint gently
-            if (stats.warmTintRatio > 1.08f) -0.12f else 0f
-        }
-        val autoSharpness = if (base.sharpness != 0f) base.sharpness else 0.30f
-        val autoNoise = if (base.noiseReduction != 0f) base.noiseReduction else if (isDark) 0.25f else 0.10f
+        val autoSaturation = if (base.saturation != 1f) base.saturation else 1.14f
+        val autoTemp = if (base.temperature != 0f) base.temperature else 0f
+        // Keep text razor-sharp: avoid blurring well-lit scans and apply crisp edge-aware HD sharpening.
+        val autoSharpness = if (base.sharpness != 0f) base.sharpness else 0.58f
+        val autoNoise = if (base.noiseReduction != 0f) base.noiseReduction else if (isDark) 0.14f else 0f
 
         return base.copy(
             exposure = autoExposure,
@@ -202,6 +234,7 @@ class AndroidDocumentImageProcessor(
             highlights = autoHighlights,
             shadows = autoShadows,
             backgroundWhitening = autoWhitening,
+            saturation = autoSaturation,
             temperature = autoTemp,
             sharpness = autoSharpness,
             noiseReduction = autoNoise
@@ -278,87 +311,23 @@ class AndroidDocumentImageProcessor(
         source: Bitmap,
         shadowLift: Float,
         whitening: Float,
-        removeColorCast: Boolean
+        removeColorCast: Boolean,
+        plainWhiteMode: Boolean
     ): Bitmap {
         val w = source.width
         val h = source.height
-        val bgW = max(16, min(128, w / 8))
-        val bgH = max(16, min(128, h / 8))
-        val down = Bitmap.createScaledBitmap(source, bgW, bgH, true)
-        val bgPixels = IntArray(bgW * bgH)
-        down.getPixels(bgPixels, 0, bgW, 0, 0, bgW, bgH)
-        down.recycle()
-
-        // 3x3 morphological dilation (max filter) suppresses thin dark text strokes
-        val dilated = bgPixels.copyOf()
-        for (y in 1 until bgH - 1) {
-            for (x in 1 until bgW - 1) {
-                var maxR = 0
-                var maxG = 0
-                var maxB = 0
-                for (dy in -1..1) {
-                    for (dx in -1..1) {
-                        val c = bgPixels[(y + dy) * bgW + (x + dx)]
-                        maxR = max(maxR, (c shr 16) and 0xFF)
-                        maxG = max(maxG, (c shr 8) and 0xFF)
-                        maxB = max(maxB, c and 0xFF)
-                    }
-                }
-                dilated[y * bgW + x] = (0xFF shl 24) or (maxR shl 16) or (maxG shl 8) or maxB
-            }
-        }
-
-        val bgBitmap = Bitmap.createBitmap(dilated, bgW, bgH, Bitmap.Config.ARGB_8888)
-        val fullBg = Bitmap.createScaledBitmap(bgBitmap, w, h, true)
-        bgBitmap.recycle()
-
         val srcPixels = IntArray(w * h)
-        val fullBgPixels = IntArray(w * h)
         source.getPixels(srcPixels, 0, w, 0, 0, w, h)
-        fullBg.getPixels(fullBgPixels, 0, w, 0, 0, w, h)
-        fullBg.recycle()
-
-        val targetWhite = (228 + (whitening.coerceIn(0f, 1f) * 25)).roundToInt()
-        val blend = max(shadowLift, whitening).coerceIn(0f, 1f)
-
-        for (i in srcPixels.indices) {
-            val sp = srcPixels[i]
-            val bp = fullBgPixels[i]
-
-            val sr = (sp shr 16) and 0xFF
-            val sg = (sp shr 8) and 0xFF
-            val sb = sp and 0xFF
-
-            val br = max(24, (bp shr 16) and 0xFF)
-            val bg = max(24, (bp shr 8) and 0xFF)
-            val bb = max(24, bp and 0xFF)
-
-            val nr: Int
-            val ng: Int
-            val nb: Int
-            if (removeColorCast) {
-                nr = min(255, (sr * targetWhite) / br)
-                ng = min(255, (sg * targetWhite) / bg)
-                nb = min(255, (sb * targetWhite) / bb)
-            } else {
-                val bgLuma = max(24, (br * 77 + bg * 150 + bb * 29) shr 8)
-                val scale = targetWhite.toFloat() / bgLuma.toFloat()
-                nr = min(255, (sr * scale).roundToInt())
-                ng = min(255, (sg * scale).roundToInt())
-                nb = min(255, (sb * scale).roundToInt())
-            }
-
-            // Lift dark regions slightly stronger than already-bright areas
-            val pixelLuma = (sr * 77 + sg * 150 + sb * 29) shr 8
-            val localBlend = if (pixelLuma < 140) min(1f, blend * 1.15f) else blend
-
-            val r = (sr + (nr - sr) * localBlend).roundToInt().coerceIn(0, 255)
-            val g = (sg + (ng - sg) * localBlend).roundToInt().coerceIn(0, 255)
-            val b = (sb + (nb - sb) * localBlend).roundToInt().coerceIn(0, 255)
-            srcPixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-        }
-
-        return Bitmap.createBitmap(srcPixels, w, h, Bitmap.Config.ARGB_8888)
+        val enhanced = DocumentImageEnhancer.removeShadowsAndFlatten(
+            pixels = srcPixels,
+            w = w,
+            h = h,
+            shadowLift = shadowLift,
+            whitening = whitening,
+            removeColorCast = removeColorCast,
+            plainWhiteMode = plainWhiteMode
+        )
+        return Bitmap.createBitmap(enhanced, w, h, Bitmap.Config.ARGB_8888)
     }
 
     private fun applyLocalAdaptiveBlackAndWhite(
@@ -369,38 +338,53 @@ class AndroidDocumentImageProcessor(
     ): Bitmap {
         val w = source.width
         val h = source.height
+        val srcPixels = IntArray(w * h)
+        source.getPixels(srcPixels, 0, w, 0, 0, w, h)
+
+        // First flatten uneven lighting/shadows so monochrome B&W looks like a crisp office copier
+        // with pure white paper and zero speckled gray shadow patches.
+        val flatPixels = DocumentImageEnhancer.removeShadowsAndFlatten(
+            pixels = srcPixels,
+            w = w,
+            h = h,
+            shadowLift = 0.85f,
+            whitening = 0.82f,
+            removeColorCast = true,
+            plainWhiteMode = true
+        )
+
         val bgW = max(16, min(96, w / 10))
         val bgH = max(16, min(96, h / 10))
-        val low = Bitmap.createScaledBitmap(source, bgW, bgH, true)
+        val flatBitmap = Bitmap.createBitmap(flatPixels, w, h, Bitmap.Config.ARGB_8888)
+        val low = Bitmap.createScaledBitmap(flatBitmap, bgW, bgH, true)
         val fullBg = Bitmap.createScaledBitmap(low, w, h, true)
         low.recycle()
+        flatBitmap.recycle()
 
-        val srcPixels = IntArray(w * h)
         val bgPixels = IntArray(w * h)
-        source.getPixels(srcPixels, 0, w, 0, 0, w, h)
         fullBg.getPixels(bgPixels, 0, w, 0, 0, w, h)
         fullBg.recycle()
 
         // Local threshold ratio: higher bwThreshold makes more pixels black (darker text)
-        val ratio = (0.98f - threshold.coerceIn(0.2f, 0.85f) * 0.30f - brightness * 0.15f)
-            .coerceIn(0.55f, 0.96f)
+        val ratio = (0.98f - threshold.coerceIn(0.2f, 0.85f) * 0.28f - brightness * 0.14f)
+            .coerceIn(0.58f, 0.96f)
         val steepness = contrast.coerceIn(0.8f, 2.2f)
 
-        for (i in srcPixels.indices) {
-            val sp = srcPixels[i]
+        for (i in flatPixels.indices) {
+            val sp = flatPixels[i]
             val bp = bgPixels[i]
             val sLuma = ((sp shr 16 and 0xFF) * 77 + (sp shr 8 and 0xFF) * 150 + (sp and 0xFF) * 29) shr 8
             val bLuma = max(32, ((bp shr 16 and 0xFF) * 77 + (bp shr 8 and 0xFF) * 150 + (bp and 0xFF) * 29) shr 8)
             val cutoff = bLuma * ratio
             val bw = if (sLuma < cutoff) {
-                val dark = ((sLuma / cutoff) * 70f / steepness).roundToInt().coerceIn(0, 80)
-                if (dark < 55) 0 else dark
+                val dark = ((sLuma / cutoff) * 60f / steepness).roundToInt().coerceIn(0, 65)
+                if (dark < 48) 0 else dark
             } else {
                 255
             }
-            srcPixels[i] = (0xFF shl 24) or (bw shl 16) or (bw shl 8) or bw
+            flatPixels[i] = (0xFF shl 24) or (bw shl 16) or (bw shl 8) or bw
         }
-        return Bitmap.createBitmap(srcPixels, w, h, Bitmap.Config.ARGB_8888)
+        return Bitmap.createBitmap(flatPixels, w, h, Bitmap.Config.ARGB_8888)
     }
 
     private fun applyToneAndColor(source: Bitmap, settings: ImageProcessingSettings): Bitmap {
@@ -523,73 +507,9 @@ class AndroidDocumentImageProcessor(
         val w = bitmap.width
         val h = bitmap.height
         if (w < 16 || h < 16) return DocumentQuad.DEFAULT_FULL_FRAME
-
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        val luma = IntArray(w * h)
-        for (i in pixels.indices) {
-            val c = pixels[i]
-            luma[i] = ((c shr 16 and 0xFF) * 77 + (c shr 8 and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
-        }
-
-        val colEnergy = LongArray(w)
-        val rowEnergy = LongArray(h)
-        for (y in 1 until h - 1) {
-            val rowOffset = y * w
-            for (x in 1 until w - 1) {
-                val gx = abs(luma[rowOffset + x + 1] - luma[rowOffset + x - 1])
-                val gy = abs(luma[(y + 1) * w + x] - luma[(y - 1) * w + x])
-                val mag = gx + gy
-                if (mag > 24) {
-                    colEnergy[x] += mag.toLong()
-                    rowEnergy[y] += mag.toLong()
-                }
-            }
-        }
-
-        val leftIdx = findStrongEdgeIndex(colEnergy, start = 2, end = w / 3, fromStart = true)
-        val rightIdx = findStrongEdgeIndex(colEnergy, start = (2 * w) / 3, end = w - 3, fromStart = false)
-        val topIdx = findStrongEdgeIndex(rowEnergy, start = 2, end = h / 3, fromStart = true)
-        val bottomIdx = findStrongEdgeIndex(rowEnergy, start = (2 * h) / 3, end = h - 3, fromStart = false)
-
-        val left = (leftIdx.toFloat() / w).coerceIn(0f, 0.35f)
-        val right = (rightIdx.toFloat() / w).coerceIn(0.65f, 1f)
-        val top = (topIdx.toFloat() / h).coerceIn(0f, 0.35f)
-        val bottom = (bottomIdx.toFloat() / h).coerceIn(0.65f, 1f)
-
-        if ((right - left) < 0.35f || (bottom - top) < 0.35f) {
-            return DocumentQuad.DEFAULT_FULL_FRAME
-        }
-
-        return DocumentQuad(
-            topLeft = NormalizedPoint(left, top),
-            topRight = NormalizedPoint(right, top),
-            bottomRight = NormalizedPoint(right, bottom),
-            bottomLeft = NormalizedPoint(left, bottom)
-        )
-    }
-
-    private fun findStrongEdgeIndex(energy: LongArray, start: Int, end: Int, fromStart: Boolean): Int {
-        if (start >= end) return if (fromStart) 0 else energy.lastIndex
-        var maxVal = 0L
-        var bestIdx = if (fromStart) 0 else energy.lastIndex
-        val avg = energy.slice(start..end).average()
-        if (fromStart) {
-            for (i in start..end) {
-                if (energy[i] > maxVal && energy[i] > avg * 1.6) {
-                    maxVal = energy[i]
-                    bestIdx = i
-                }
-            }
-        } else {
-            for (i in end downTo start) {
-                if (energy[i] > maxVal && energy[i] > avg * 1.6) {
-                    maxVal = energy[i]
-                    bestIdx = i
-                }
-            }
-        }
-        return bestIdx
+        return DocumentQuadDetector.detectFromArgb(pixels, w, h)
     }
 
     private fun warpPerspective(source: Bitmap, quad: DocumentQuad): Bitmap {
@@ -647,39 +567,15 @@ class AndroidDocumentImageProcessor(
         val w = source.width
         val h = source.height
         if (w < 3 || h < 3) return source
-
         val src = IntArray(w * h)
-        val dst = src.copyOf()
         source.getPixels(src, 0, w, 0, 0, w, h)
-
-        val weight = amount.coerceIn(0f, 1f) * 0.75f
-        for (y in 1 until h - 1) {
-            val row = y * w
-            for (x in 1 until w - 1) {
-                val idx = row + x
-                val c = src[idx]
-                val up = src[idx - w]
-                val down = src[idx + w]
-                val left = src[idx - 1]
-                val right = src[idx + 1]
-
-                val r = sharpenChannel((c shr 16) and 0xFF, (up shr 16) and 0xFF, (down shr 16) and 0xFF, (left shr 16) and 0xFF, (right shr 16) and 0xFF, weight)
-                val g = sharpenChannel((c shr 8) and 0xFF, (up shr 8) and 0xFF, (down shr 8) and 0xFF, (left shr 8) and 0xFF, (right shr 8) and 0xFF, weight)
-                val b = sharpenChannel(c and 0xFF, up and 0xFF, down and 0xFF, left and 0xFF, right and 0xFF, weight)
-
-                dst[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-            }
-        }
-        return Bitmap.createBitmap(dst, w, h, Bitmap.Config.ARGB_8888)
-    }
-
-    private fun sharpenChannel(c: Int, up: Int, down: Int, left: Int, right: Int, weight: Float): Int {
-        val laplacian = 4 * c - up - down - left - right
-        return (c + laplacian * weight).roundToInt().coerceIn(0, 255)
+        val sharpened = DocumentImageEnhancer.applyEdgeAwareUnsharpMask(src, w, h, amount)
+        return Bitmap.createBitmap(sharpened, w, h, Bitmap.Config.ARGB_8888)
     }
 
     companion object {
-        private const val MAX_EXPORT_DIMENSION_PX = 2400
-        private const val EXPORT_JPEG_QUALITY = 92
+        private const val MAX_EXPORT_DIMENSION_PX = 3000
+        private const val MAX_DECODE_FOR_CROP_PX = 4096
+        private const val EXPORT_JPEG_QUALITY = 95
     }
 }

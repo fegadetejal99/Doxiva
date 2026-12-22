@@ -51,7 +51,7 @@ class ImageProcessingSettingsTest {
 
     @Test
     fun `all 7 enhancement presets are defined and original is identity`() {
-        assertEquals(7, EnhancementMode.entries.size)
+        assertEquals(8, EnhancementMode.entries.size)
         val original = ImageProcessingSettings.original()
         assertTrue(original.isIdentity)
         assertTrue(original.cropQuad.isFullFrame())

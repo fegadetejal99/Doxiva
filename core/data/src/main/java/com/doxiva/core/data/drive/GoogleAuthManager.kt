@@ -80,7 +80,8 @@ class PlayServicesGoogleAuthManager(
                     }
                 }
                 .addOnFailureListener { exc ->
-                    cont.resume(AppResult.Error(AppError.Storage("Google authorization failed", exc)))
+                    val detail = exc.localizedMessage?.takeIf { it.isNotBlank() } ?: exc::class.java.simpleName
+                    cont.resume(AppResult.Error(AppError.Storage("Google authorization failed: $detail", exc)))
                 }
         }
     }

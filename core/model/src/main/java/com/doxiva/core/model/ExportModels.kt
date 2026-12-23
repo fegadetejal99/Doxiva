@@ -43,7 +43,8 @@ data class ExportRequest(
     val pageIndex: Int = 0,
     val singlePageFormat: SinglePageExportFormat = SinglePageExportFormat.PDF,
     val pdfPreset: DocumentPdfExportPreset = DocumentPdfExportPreset.NORMAL,
-    val compressionPercent: Int = 50
+    val compressionPercent: Int = 50,
+    val watermarkText: String? = null
 ) {
     val mimeType: String
         get() = when (scope) {

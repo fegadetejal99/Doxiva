@@ -10,25 +10,32 @@ Doxiva is a modern, local-first Android document scanning and management applica
   - Redesigned **Review** screen with a large cropped/enhanced hero preview, A4 thumbnail strip with **+ Add** menu (Camera, Images, PDF), and uniform **Crop | Rotate | Retake | Copy | Delete** actions.
   - Direct **Scan into folder** support when browsing inside any folder.
 - **Crop, Rotate & Image Enhancement**:
-  - Post-capture automatic 4-corner boundary detection and perspective warp.
+  - Multi-stage automatic 4-corner boundary detection and perspective warp (`DocumentQuadDetector`: YCbCr center-seed, local-ring contrast, multi-channel Sobel, bordered header band expansion, trimmed TLS line fitting) with crop-before-downscale HD processing (up to `3000px`, JPEG quality `95`).
   - **Adjust Corners** editor with 4 corner handles, 4 draggable edge midpoint bars, **2.8× centered magnifier loupe** (never clipped at extreme edges), **non-inversion guards** (prevents accidental flipping), and **live Rotate** that keeps your selected crop aligned.
-  - 7 enhancement modes (`Original`, `Auto`, `Magic Color`, `Color`, `Grayscale`, `B&W`, `Clean Document` / `Photo`) plus 11 fine-tune adjustment sliders and before/after comparison.
+  - 8 flatbed-calibrated enhancement modes (`Original`, `Auto`, `Magic`, `Restore`, `Gray`, `B&W`, `Clean`, `Photo`) — including **Auto** (color-preserving shadow removal), **Clean** (plain-white flatbed scan), **Black & White** (shadow-flattened office copier), and **Restore** (selectively darkens & sharpens faint/faded lines without over-sharpening already-sharp ink) — plus 11 fine-tune adjustment sliders, instant live filter previews, and before/after comparison.
   - Non-destructive original preservation with a **Crop** button inside saved documents to re-crop, rotate, or re-enhance any page at any time.
+- **ID Card Dual-Side Scan**:
+  - Guided Front → Back capture with guide-box-locked initial cropping (with a small safety margin outside the ISO ID-1 frame) and edge snapping scoped strictly *inside* the box so background clutter can't pull corners out — while keeping the full original photo underneath for non-destructive adjustment.
+  - Per-side crop/enhance and a post-scan **ID Card Layout** dialog supporting **Top / Bottom** (portrait A4), **Side by Side** (landscape A4), **2 Pages**, **Swap** (preserving each card's rotation), and **tap-on-card 90° rotation**.
 - **Organization & Inline Search**:
   - **Doxiva** home screen with nested **Folders** directly inside `Docs`, edge-to-edge A4-style thumbnails, Grid/List toggle, Trash/recovery + Empty Trash, Favorites, and SHA-256 duplicate detection.
   - Redesigned **Move to Folder** bottom sheet with nested hierarchy, **Remove from folder** (when inside a folder), and **Create New Folder** (*Create & Move*) directly inside the sheet.
   - Streamlined `...` menu (**Import PDF**, **Import Images**, **Sort**, **Trash**, **Settings**) and tappable document title with inline edit icon for quick renaming.
   - Inline **Docs** filter bar searching live across folder names, title, category, document type, custom tags, custom metadata fields, issuer, recipient, and reference numbers.
   - Expiry/renewal reminders via WorkManager.
-- **Flexible Export & Compression**:
+- **Flexible Export, Compression & Watermark**:
   - Redesigned **Export** bottom sheet supporting **Whole Document** (PDF) and **Current Page** (JPG, PNG, PDF).
   - Adjustable **Compression level** slider (`10%–90%`, Light / Medium / Strong) with live quality guidance for compressed PDF exports.
+  - **Quick Watermark on Share**: diagonal privacy watermark toggle + editable default text under **Settings → Privacy & Sharing**, synced into a per-share switch inside the Export sheet.
   - Save to Device (SAF) and Share (`FileProvider`).
 - **PDF Studio**:
   - Full-screen preview with floating page pager, filename derived automatically from the saved document name, and a streamlined **Sign | Note | Split | Lock** toolbar.
   - Drawn signature pad with live drag/resize placement on the page, text annotations, page splitting, password protection, page rotate/delete, merge PDFs, PDF-to-JPG export, and local/SAF saving.
-- **Optional Google Drive & Backup**:
-  - Minimal-scope (`drive.file`) OAuth with Android Keystore AES-GCM token storage, manual `Sync Now` with conflict detection/resolution, sync logs, optional background sync (disabled by default), and portable `.zip` backup/restore.
+- **Backup, Cloud Sync & Help**:
+  - Redesigned **Settings** with grouped cards: compact `System | Light | Dark` theme selector, unified **Backup & Restore**, combined **Security & Privacy**, and a searchable, expandable **Help & Feature Guide** explaining every feature in-app.
+  - **Device Backup (`.zip`)**: export/restore portable `.zip` backups anytime.
+  - **Backup Folder (SAF, zero setup)**: pick a dedicated subfolder (e.g. `Doxiva Backups`) once and tap **Back Up Now** to write timestamped `.zip` backups without Google login.
+  - **Cloud Backup (Google Drive OAuth, free)**: toggleable direct sync using the minimal `drive.file` scope with Keystore AES-GCM token storage, manual `Sync Now` with conflict resolution, **Recent Sync Logs** with **Clear Logs**, optional background sync, and an in-app OAuth setup guide. Works even if the Google Drive app is not installed.
 - **Security & Privacy**:
   - PBKDF2-HMAC-SHA256 PIN lock, `BiometricPrompt` unlock, configurable auto-lock timeout, Keystore AES-GCM encrypted storage wrapper, and `allowBackup="false"`.
 
@@ -39,7 +46,7 @@ Doxiva is a modern, local-first Android document scanning and management applica
 - `:core:model` — Pure Kotlin domain models (zero Android dependencies).
 - `:core:database` — Room database v7 (`DoxivaDatabase`), DAOs, FTS4 search index, and backward-compatible migrations (`1 -> 7`).
 - `:core:storage` — `StorageAdapter` abstraction, `LocalStorageAdapter`, `EncryptedStorageAdapter`, `GoogleDriveStorageAdapter`, and `ThumbnailGenerator`.
-- `:core:data` — Repositories, `ScanSessionManager`, `AndroidPdfPageImporter`, `AndroidDocumentImageProcessor`, `PdfBoxPdfService`, `DocumentExportService`, `LocalSearchRepository`, `ManualSyncEngine`, `BackupRestoreService`, `DocumentReminderService`, and `PinLockManager`.
+- `:core:data` — Repositories, `ScanSessionManager`, `AndroidPdfPageImporter`, `AndroidDocumentImageProcessor`, `DocumentQuadDetector`, `DocumentImageEnhancer`, `PdfBoxPdfService`, `DocumentExportService`, `LocalSearchRepository`, `ManualSyncEngine`, `BackupRestoreService`, `DocumentReminderService`, and `PinLockManager`.
 - `:core:ui` — Material 3 theme, typography, spacing tokens, and reusable UI components.
 
 ## Prerequisites
@@ -73,6 +80,27 @@ Doxiva is a modern, local-first Android document scanning and management applica
 ./scripts/emulator.sh --install
 ./scripts/emulator.sh --install --build
 ```
+
+## Google Drive Sync Setup (Developer One-Time Setup)
+
+Normal users **do not** perform these steps—they only tap **Connect Google Drive → Allow** inside **Settings**. As the developer/publisher, register the app once in Google Cloud Console:
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or select a project.
+2. Go to **APIs & Services → Library** and enable **Google Drive API**.
+3. Go to **APIs & Services → OAuth consent screen**:
+   - Select **External**, enter app name (`Doxiva`) and support email.
+   - Add the minimal scope: `https://www.googleapis.com/auth/drive.file`.
+   - While in *Testing* mode, add test Google accounts under **Test users**.
+4. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID → Android**:
+   - **Package name**: `com.doxiva.app`
+   - **SHA-1 certificate fingerprint**: get your local debug SHA-1 with:
+     ```bash
+     keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep SHA1
+     ```
+   - For release builds, also add your release keystore SHA-1 (and Play App Signing SHA-1 if distributed on Google Play).
+5. Save, wait 2–5 minutes, and tap **Connect Google Drive** in Doxiva **Settings**.
+
+*(If Google Cloud OAuth is not configured yet, users can still use **Settings → Backup & Restore → Choose Folder / Export Backup** with zero setup.)*
 
 ## Release Signing
 

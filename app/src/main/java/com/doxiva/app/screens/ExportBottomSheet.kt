@@ -36,6 +36,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -73,6 +74,8 @@ fun ExportBottomSheet(
     pageCount: Int,
     initialPageIndex: Int = 0,
     exportService: DocumentExportService,
+    defaultWatermarkEnabled: Boolean = false,
+    defaultWatermarkText: String = "For verification only",
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -85,12 +88,16 @@ fun ExportBottomSheet(
     var singlePageFormat by remember { mutableStateOf(SinglePageExportFormat.JPG) }
     var pdfPreset by remember { mutableStateOf(DocumentPdfExportPreset.NORMAL) }
     var compressionPercent by remember { mutableIntStateOf(50) }
+    var watermarkEnabled by remember(defaultWatermarkEnabled) { mutableStateOf(defaultWatermarkEnabled) }
     var isExporting by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
     var pendingSaveBytes by remember { mutableStateOf<ByteArray?>(null) }
 
-    val request = remember(documentId, documentTitle, exportScope, selectedPageIndex, singlePageFormat, pdfPreset, compressionPercent) {
+    val request = remember(
+        documentId, documentTitle, exportScope, selectedPageIndex,
+        singlePageFormat, pdfPreset, compressionPercent, watermarkEnabled, defaultWatermarkText
+    ) {
         ExportRequest(
             documentId = documentId,
             documentTitle = documentTitle,
@@ -98,7 +105,8 @@ fun ExportBottomSheet(
             pageIndex = selectedPageIndex,
             singlePageFormat = singlePageFormat,
             pdfPreset = pdfPreset,
-            compressionPercent = compressionPercent
+            compressionPercent = compressionPercent,
+            watermarkText = if (watermarkEnabled) defaultWatermarkText.ifBlank { "For verification only" } else null
         )
     }
 
@@ -367,6 +375,37 @@ fun ExportBottomSheet(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                }
+            }
+
+            // Quick Watermark toggle (initialized from Settings -> Privacy & Sharing)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { watermarkEnabled = !watermarkEnabled }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Watermark", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = if (watermarkEnabled) "\"$defaultWatermarkText\"" else "Off — original unwatermarked file",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Switch(
+                        checked = watermarkEnabled,
+                        onCheckedChange = { watermarkEnabled = it }
+                    )
                 }
             }
 

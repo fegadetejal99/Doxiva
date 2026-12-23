@@ -561,6 +561,9 @@ class DataStoreUserPreferencesRepository(
         val AUTO_SYNC_ENABLED = booleanPreferencesKey("auto_sync_enabled")
         val VIEW_DENSITY = stringPreferencesKey("view_density")
         val GROUPING_MODE = stringPreferencesKey("grouping_mode")
+        val WATERMARK_ON_SHARE_ENABLED = booleanPreferencesKey("watermark_on_share_enabled")
+        val WATERMARK_TEXT = stringPreferencesKey("watermark_text")
+        val BACKUP_FOLDER_URI = stringPreferencesKey("backup_folder_uri")
     }
 
     override val onboardingCompleted: Flow<Boolean> =
@@ -594,6 +597,21 @@ class DataStoreUserPreferencesRepository(
                 .getOrDefault(DocumentGroupingMode.NONE)
         }
 
+    override val watermarkOnShareEnabled: Flow<Boolean> =
+        context.doxivaPreferences.data.map { prefs ->
+            prefs[Keys.WATERMARK_ON_SHARE_ENABLED] ?: false
+        }
+
+    override val watermarkText: Flow<String> =
+        context.doxivaPreferences.data.map { prefs ->
+            prefs[Keys.WATERMARK_TEXT]?.takeIf { it.isNotBlank() } ?: DEFAULT_WATERMARK_TEXT
+        }
+
+    override val backupFolderUri: Flow<String?> =
+        context.doxivaPreferences.data.map { prefs ->
+            prefs[Keys.BACKUP_FOLDER_URI]?.takeIf { it.isNotBlank() }
+        }
+
     override suspend fun setOnboardingCompleted(completed: Boolean) {
         context.doxivaPreferences.edit { prefs ->
             prefs[Keys.ONBOARDING_COMPLETED] = completed
@@ -622,5 +640,31 @@ class DataStoreUserPreferencesRepository(
         context.doxivaPreferences.edit { prefs ->
             prefs[Keys.GROUPING_MODE] = mode.name
         }
+    }
+
+    override suspend fun setWatermarkOnShareEnabled(enabled: Boolean) {
+        context.doxivaPreferences.edit { prefs ->
+            prefs[Keys.WATERMARK_ON_SHARE_ENABLED] = enabled
+        }
+    }
+
+    override suspend fun setWatermarkText(text: String) {
+        context.doxivaPreferences.edit { prefs ->
+            prefs[Keys.WATERMARK_TEXT] = text.trim().ifEmpty { DEFAULT_WATERMARK_TEXT }
+        }
+    }
+
+    override suspend fun setBackupFolderUri(uri: String?) {
+        context.doxivaPreferences.edit { prefs ->
+            if (uri.isNullOrBlank()) {
+                prefs.remove(Keys.BACKUP_FOLDER_URI)
+            } else {
+                prefs[Keys.BACKUP_FOLDER_URI] = uri
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_WATERMARK_TEXT = "For verification only"
     }
 }

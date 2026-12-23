@@ -36,8 +36,13 @@ import android.widget.Toast
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -132,6 +137,7 @@ fun DocumentDetailScreen(
     imageProcessor: DocumentImageProcessor,
     reminderService: DocumentReminderService,
     exportService: DocumentExportService,
+    preferencesRepository: com.doxiva.core.data.repository.UserPreferencesRepository? = null,
     onBack: () -> Unit,
     onOpenPdfTools: (String) -> Unit,
     onAddPages: (String) -> Unit = {}
@@ -445,8 +451,30 @@ fun DocumentDetailScreen(
                             }
                         },
                         onDelete = {
-                            if (pages.size > 1 && currentDoc != null) {
+                            if (pages.size > 1) {
                                 deletingPage = page
+                            }
+                        },
+                        onRotate = {
+                            scope.launch {
+                                val origRef = page.originalImagePath ?: page.processedImagePath ?: return@launch
+                                val origRes = storageAdapter.read(origRef)
+                                if (origRes is AppResult.Success) {
+                                    val baseSettings = ImageProcessingSettings.fromJson(page.processingSettingsJson)
+                                    val nextRotation = (page.rotationDegrees + 90) % 360
+                                    val nextSettings = baseSettings.copy(rotationDegrees = nextRotation)
+                                    val procRes = imageProcessor.processImage(origRes.data, nextSettings)
+                                    if (procRes is AppResult.Success) {
+                                        storageCoordinator.updatePageProcessing(
+                                            page = page,
+                                            processedBytes = procRes.data.bytes,
+                                            widthPx = procRes.data.widthPx,
+                                            heightPx = procRes.data.heightPx,
+                                            processingSettings = nextSettings
+                                        )
+                                        previewVersion++
+                                    }
+                                }
                             }
                         },
                         onClick = {
@@ -593,6 +621,8 @@ fun DocumentDetailScreen(
 
     if (showRenameDialog && currentDoc != null) {
         var newTitle by remember { mutableStateOf(currentDoc.title) }
+        val focusRequester = remember { FocusRequester() }
+        LaunchedEffect(Unit) { focusRequester.requestFocus() }
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
             title = { Text("Rename Document") },
@@ -601,7 +631,8 @@ fun DocumentDetailScreen(
                     value = newTitle,
                     onValueChange = { newTitle = it },
                     label = { Text("Title") },
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                 )
             },
             confirmButton = {
@@ -673,12 +704,16 @@ fun DocumentDetailScreen(
     }
 
     if (showExportSheet && currentDoc != null) {
+        val wmEnabled = preferencesRepository?.watermarkOnShareEnabled?.collectAsStateWithLifecycle(initialValue = false)?.value ?: false
+        val wmText = preferencesRepository?.watermarkText?.collectAsStateWithLifecycle(initialValue = "For verification only")?.value ?: "For verification only"
         ExportBottomSheet(
             documentId = currentDoc.id,
             documentTitle = currentDoc.title,
             pageCount = pages.size.coerceAtLeast(currentDoc.pageCount),
             initialPageIndex = currentPageIndex,
             exportService = exportService,
+            defaultWatermarkEnabled = wmEnabled,
+            defaultWatermarkText = wmText,
             onDismiss = { showExportSheet = false }
         )
     }
@@ -841,6 +876,7 @@ private fun SquarePageGridItem(
     storageAdapter: StorageAdapter,
     onMoveLeft: () -> Unit,
     onMoveRight: () -> Unit,
+    onRotate: () -> Unit,
     onDelete: () -> Unit,
     onClick: () -> Unit
 ) {
@@ -909,6 +945,10 @@ private fun SquarePageGridItem(
                         expanded = showMenu,
                         onDismissRequest = { showMenu = false }
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("Rotate 90°") },
+                            onClick = { showMenu = false; onRotate() }
+                        )
                         if (canMoveLeft) {
                             DropdownMenuItem(
                                 text = { Text("Move Left") },
@@ -1032,16 +1072,27 @@ private fun DocumentPagePreviewItem(
                         )
                     }
                     .pointerInput(page.id) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (scale * zoom).coerceIn(1f, 4f)
-                            scale = nextScale
-                            if (nextScale > 1f) {
-                                offsetX += pan.x
-                                offsetY += pan.y
-                            } else {
-                                offsetX = 0f
-                                offsetY = 0f
-                            }
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                val pointerCount = event.changes.count { it.pressed }
+                                // Pass single-finger drags to LazyColumn when not zoomed in
+                                if (pointerCount >= 2 || scale > 1.05f) {
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
+                                    scale = nextScale
+                                    if (nextScale > 1f) {
+                                        offsetX += panChange.x
+                                        offsetY += panChange.y
+                                    } else {
+                                        offsetX = 0f
+                                        offsetY = 0f
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } while (event.changes.any { it.pressed })
                         }
                     },
                 contentAlignment = Alignment.Center

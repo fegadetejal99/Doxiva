@@ -33,6 +33,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.outlined.OpenInFull
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -162,11 +175,70 @@ fun DocumentDetailScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
     var isGridPages by remember { mutableStateOf(true) }
+    var fullScreenPageIndex by remember { mutableStateOf<Int?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var deletingPage by remember { mutableStateOf<DocumentPage?>(null) }
     var editingPage by remember { mutableStateOf<DocumentPage?>(null) }
     var isSavingEdit by remember { mutableStateOf(false) }
+    var isRotatingPage by remember { mutableStateOf(false) }
     var previewVersion by remember { mutableIntStateOf(0) }
+
+    val rotatePage: (DocumentPage) -> Unit = { page ->
+        if (!isRotatingPage) {
+            scope.launch {
+                isRotatingPage = true
+                val procRef = page.processedImagePath ?: page.originalImagePath
+                if (procRef != null) {
+                    val baseSettings = ImageProcessingSettings.fromJson(page.processingSettingsJson)
+                    val nextRotation = (page.rotationDegrees + 90) % 360
+                    val nextSettings = baseSettings.copy(rotationDegrees = nextRotation)
+
+                    val rotatedRes = withContext(Dispatchers.Default) {
+                        when (val readRes = storageAdapter.read(procRef)) {
+                            is AppResult.Success -> {
+                                val srcBytes = readRes.data
+                                val srcBitmap = BitmapFactory.decodeByteArray(srcBytes, 0, srcBytes.size)
+                                    ?: return@withContext AppResult.Error(
+                                        com.doxiva.core.common.AppError.Storage("Unable to decode page image")
+                                    )
+                                val matrix = android.graphics.Matrix().apply { postRotate(90f) }
+                                val rotated = Bitmap.createBitmap(
+                                    srcBitmap, 0, 0, srcBitmap.width, srcBitmap.height, matrix, true
+                                )
+                                val out = java.io.ByteArrayOutputStream()
+                                rotated.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                                val bytes = out.toByteArray()
+                                val w = rotated.width
+                                val h = rotated.height
+                                if (rotated !== srcBitmap) rotated.recycle()
+                                srcBitmap.recycle()
+                                AppResult.Success(Triple(bytes, w, h))
+                            }
+                            is AppResult.Error -> readRes
+                        }
+                    }
+
+                    when (rotatedRes) {
+                        is AppResult.Success -> {
+                            val (bytes, w, h) = rotatedRes.data
+                            storageCoordinator.updatePageProcessing(
+                                page = page,
+                                processedBytes = bytes,
+                                widthPx = w,
+                                heightPx = h,
+                                processingSettings = nextSettings
+                            )
+                            previewVersion++
+                        }
+                        is AppResult.Error -> {
+                            Toast.makeText(context, rotatedRes.error.message, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                isRotatingPage = false
+            }
+        }
+    }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
@@ -455,28 +527,7 @@ fun DocumentDetailScreen(
                                 deletingPage = page
                             }
                         },
-                        onRotate = {
-                            scope.launch {
-                                val origRef = page.originalImagePath ?: page.processedImagePath ?: return@launch
-                                val origRes = storageAdapter.read(origRef)
-                                if (origRes is AppResult.Success) {
-                                    val baseSettings = ImageProcessingSettings.fromJson(page.processingSettingsJson)
-                                    val nextRotation = (page.rotationDegrees + 90) % 360
-                                    val nextSettings = baseSettings.copy(rotationDegrees = nextRotation)
-                                    val procRes = imageProcessor.processImage(origRes.data, nextSettings)
-                                    if (procRes is AppResult.Success) {
-                                        storageCoordinator.updatePageProcessing(
-                                            page = page,
-                                            processedBytes = procRes.data.bytes,
-                                            widthPx = procRes.data.widthPx,
-                                            heightPx = procRes.data.heightPx,
-                                            processingSettings = nextSettings
-                                        )
-                                        previewVersion++
-                                    }
-                                }
-                            }
-                        },
+                        onRotate = { rotatePage(page) },
                         onClick = {
                             currentPageIndex = idx
                             isGridPages = false
@@ -546,7 +597,11 @@ fun DocumentDetailScreen(
                                 pageNumber = pageIdx + 1,
                                 totalPages = pages.size,
                                 previewVersion = previewVersion,
-                                storageAdapter = storageAdapter
+                                storageAdapter = storageAdapter,
+                                onOpenFullScreen = {
+                                    currentPageIndex = pageIdx
+                                    fullScreenPageIndex = pageIdx
+                                }
                             )
                         }
                     }
@@ -570,6 +625,30 @@ fun DocumentDetailScreen(
                 }
             }
         }
+    }
+
+    val fsIndex = fullScreenPageIndex
+    if (fsIndex != null && editingPage == null && pages.isNotEmpty() && currentDoc != null) {
+        FullScreenPageViewer(
+            documentTitle = currentDoc.title,
+            pages = pages,
+            initialPageIndex = fsIndex.coerceIn(0, pages.lastIndex),
+            previewVersion = previewVersion,
+            isRotating = isRotatingPage,
+            storageAdapter = storageAdapter,
+            onPageChanged = { newIdx ->
+                currentPageIndex = newIdx
+                fullScreenPageIndex = newIdx
+            },
+            onCropEnhance = { page -> editingPage = page },
+            onRotate = { page -> rotatePage(page) },
+            onExportShare = { pageIdx ->
+                currentPageIndex = pageIdx
+                showExportSheet = true
+            },
+            onDelete = { page -> deletingPage = page },
+            onDismiss = { fullScreenPageIndex = null }
+        )
     }
 
     if (showReminderDialog && currentDoc != null) {
@@ -765,6 +844,9 @@ fun DocumentDetailScreen(
                             documentRepository.save(updatedDoc)
                             document = updatedDoc
                             currentPageIndex = currentPageIndex.coerceAtMost((remaining.size - 1).coerceAtLeast(0))
+                            if (fullScreenPageIndex != null) {
+                                fullScreenPageIndex = currentPageIndex
+                            }
                         }
                     }
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
@@ -1015,7 +1097,8 @@ private fun DocumentPagePreviewItem(
     pageNumber: Int,
     totalPages: Int,
     previewVersion: Int,
-    storageAdapter: StorageAdapter
+    storageAdapter: StorageAdapter,
+    onOpenFullScreen: () -> Unit
 ) {
     var loadError by remember(page.id) { mutableStateOf<String?>(null) }
     var isLoading by remember(page.id) { mutableStateOf(true) }
@@ -1060,13 +1143,18 @@ private fun DocumentPagePreviewItem(
                     .clipToBounds()
                     .pointerInput(page.id) {
                         detectTapGestures(
+                            onTap = {
+                                if (scale <= 1.05f) {
+                                    onOpenFullScreen()
+                                }
+                            },
                             onDoubleTap = {
                                 if (scale > 1.1f) {
                                     scale = 1f
                                     offsetX = 0f
                                     offsetY = 0f
                                 } else {
-                                    scale = 2.5f
+                                    onOpenFullScreen()
                                 }
                             }
                         )
@@ -1119,7 +1207,351 @@ private fun DocumentPagePreviewItem(
                             )
                     )
                 }
+                if (bitmap != null) {
+                    Surface(
+                        onClick = onOpenFullScreen,
+                        shape = CircleShape,
+                        color = Color(0x88000000),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.OpenInFull,
+                                contentDescription = "Open full screen",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun FullScreenPageViewer(
+    documentTitle: String,
+    pages: List<DocumentPage>,
+    initialPageIndex: Int,
+    previewVersion: Int,
+    isRotating: Boolean,
+    storageAdapter: StorageAdapter,
+    onPageChanged: (Int) -> Unit,
+    onCropEnhance: (DocumentPage) -> Unit,
+    onRotate: (DocumentPage) -> Unit,
+    onExportShare: (Int) -> Unit,
+    onDelete: (DocumentPage) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val pagerState = rememberPagerState(
+        initialPage = initialPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0)),
+        pageCount = { pages.size }
+    )
+    var showChrome by remember { mutableStateOf(true) }
+    var isCurrentZoomed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pagerState.currentPage) {
+        isCurrentZoomed = false
+        onPageChanged(pagerState.currentPage)
+    }
+
+    val activeIdx = pagerState.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+    val activePage = pages[activeIdx]
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = !isCurrentZoomed,
+                modifier = Modifier.fillMaxSize()
+            ) { pageIdx ->
+                val page = pages[pageIdx]
+                FullScreenZoomablePage(
+                    page = page,
+                    pageNumber = pageIdx + 1,
+                    previewVersion = previewVersion,
+                    storageAdapter = storageAdapter,
+                    isActive = pageIdx == activeIdx,
+                    onZoomChanged = { zoomed ->
+                        if (pageIdx == activeIdx) isCurrentZoomed = zoomed
+                    },
+                    onSingleTap = { showChrome = !showChrome }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showChrome,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
+                Surface(
+                    color = Color(0xCC000000),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "Close full screen",
+                                tint = Color.White
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = documentTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Page ${activeIdx + 1} of ${pages.size}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xCCFFFFFF)
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showChrome,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                Surface(
+                    color = Color(0xCC000000),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FullScreenActionButton(
+                            icon = Icons.Outlined.Crop,
+                            label = "Crop / Filter",
+                            onClick = { onCropEnhance(activePage) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FullScreenActionButton(
+                            icon = Icons.AutoMirrored.Outlined.RotateRight,
+                            label = if (isRotating) "Rotating…" else "Rotate",
+                            enabled = !isRotating,
+                            onClick = { onRotate(activePage) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FullScreenActionButton(
+                            icon = Icons.Outlined.Share,
+                            label = "Share",
+                            onClick = { onExportShare(activeIdx) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (pages.size > 1) {
+                            FullScreenActionButton(
+                                icon = Icons.Outlined.Delete,
+                                label = "Delete",
+                                tint = Color(0xFFFF6B6B),
+                                onClick = { onDelete(activePage) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullScreenActionButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = Color.White
+) {
+    Column(
+        modifier = modifier
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (enabled) tint else tint.copy(alpha = 0.4f),
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (enabled) tint else tint.copy(alpha = 0.4f),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun FullScreenZoomablePage(
+    page: DocumentPage,
+    pageNumber: Int,
+    previewVersion: Int,
+    storageAdapter: StorageAdapter,
+    isActive: Boolean,
+    onZoomChanged: (Boolean) -> Unit,
+    onSingleTap: () -> Unit
+) {
+    var loadError by remember(page.id) { mutableStateOf<String?>(null) }
+    var isLoading by remember(page.id) { mutableStateOf(true) }
+    var scale by remember(page.id) { mutableFloatStateOf(1f) }
+    var offsetX by remember(page.id) { mutableFloatStateOf(0f) }
+    var offsetY by remember(page.id) { mutableFloatStateOf(0f) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    LaunchedEffect(isActive) {
+        if (!isActive && scale != 1f) {
+            scale = 1f
+            offsetX = 0f
+            offsetY = 0f
+        }
+    }
+
+    LaunchedEffect(scale) {
+        onZoomChanged(scale > 1.05f)
+    }
+
+    val bitmap by produceState<Bitmap?>(initialValue = null, page.id, page.processedImagePath, page.originalImagePath, previewVersion) {
+        isLoading = true
+        loadError = null
+        val ref = page.processedImagePath ?: page.originalImagePath
+        if (ref == null) {
+            loadError = "Page file reference is missing"
+            isLoading = false
+            return@produceState
+        }
+        when (val bytesRes = storageAdapter.read(ref)) {
+            is AppResult.Success -> {
+                val decoded = withContext(Dispatchers.Default) {
+                    val bytes = bytesRes.data
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                    var sample = 1
+                    while (maxDim / sample > 2400) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                }
+                if (decoded == null) {
+                    loadError = "Unable to decode page image"
+                }
+                value = decoded
+            }
+            is AppResult.Error -> {
+                loadError = bytesRes.error.message
+            }
+        }
+        isLoading = false
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { containerSize = it }
+            .clipToBounds()
+            .pointerInput(page.id) {
+                detectTapGestures(
+                    onTap = { onSingleTap() },
+                    onDoubleTap = {
+                        if (scale > 1.1f) {
+                            scale = 1f
+                            offsetX = 0f
+                            offsetY = 0f
+                        } else {
+                            scale = 2.5f
+                        }
+                    }
+                )
+            }
+            .pointerInput(page.id) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pointerCount = event.changes.count { it.pressed }
+                        if (pointerCount >= 2 || scale > 1.05f) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
+                            scale = nextScale
+                            if (nextScale > 1f) {
+                                val maxX = containerSize.width * (nextScale - 1f) / 2f
+                                val maxY = containerSize.height * (nextScale - 1f) / 2f
+                                offsetX = (offsetX + panChange.x).coerceIn(-maxX, maxX)
+                                offsetY = (offsetY + panChange.y).coerceIn(-maxY, maxY)
+                            } else {
+                                offsetX = 0f
+                                offsetY = 0f
+                            }
+                            event.changes.forEach { it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            isLoading -> CircularProgressIndicator(color = Color.White)
+            loadError != null -> Text(
+                text = loadError ?: "Preview unavailable",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color(0xFFFF8A80),
+                modifier = Modifier.padding(DoxivaSpacing.md)
+            )
+            bitmap != null -> Image(
+                bitmap = bitmap!!.asImageBitmap(),
+                contentDescription = "Page $pageNumber full screen",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offsetX,
+                        translationY = offsetY
+                    )
+            )
         }
     }
 }

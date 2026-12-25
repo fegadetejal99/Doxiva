@@ -6,6 +6,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Upsert
 import com.doxiva.core.database.entity.DocumentEntity
 import com.doxiva.core.database.entity.DocumentGroupEntity
 import com.doxiva.core.database.entity.DocumentGroupMappingEntity
@@ -52,7 +53,7 @@ interface DocumentDao {
     @Query("SELECT COUNT(*) FROM documents WHERE is_deleted = 0")
     fun observeCount(): Flow<Int>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsert(document: DocumentEntity)
 
     @Query("UPDATE documents SET is_favorite = :isFavorite, updated_at = :updatedAt WHERE id = :id")
@@ -115,7 +116,7 @@ interface FolderDao {
     @Query("SELECT COUNT(*) FROM folders")
     fun observeCount(): Flow<Int>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsert(folder: FolderEntity)
 
     @Query("UPDATE folders SET name = :name, updated_at = :updatedAt WHERE id = :id")
@@ -188,7 +189,7 @@ interface DocumentGroupDao {
     @Query("SELECT * FROM document_groups WHERE id = :id")
     suspend fun getGroupById(id: String): DocumentGroupEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertGroup(group: DocumentGroupEntity)
 
     @Query("UPDATE document_groups SET name = :name WHERE id = :id")

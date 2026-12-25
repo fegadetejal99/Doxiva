@@ -18,6 +18,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -74,8 +75,7 @@ private data class TopLevelDestination(
 )
 
 private val topLevelDestinations = listOf(
-    TopLevelDestination(DoxivaRoute.DOCUMENTS, "Documents", Icons.Outlined.Description),
-    TopLevelDestination(DoxivaRoute.FOLDERS, "Folders", Icons.Outlined.Folder),
+    TopLevelDestination(DoxivaRoute.DOCUMENTS, "Docs", Icons.Outlined.Description),
     TopLevelDestination(DoxivaRoute.GROUPS, "Groups", Icons.Outlined.CollectionsBookmark),
     TopLevelDestination(DoxivaRoute.SEARCH, "Search", Icons.Outlined.Search),
     TopLevelDestination(DoxivaRoute.SCAN, "Scan", Icons.Outlined.CameraAlt)
@@ -125,7 +125,14 @@ fun DoxivaAppShell(container: AppContainer) {
                                     contentDescription = destination.label
                                 )
                             },
-                            label = { Text(destination.label) }
+                            label = {
+                                Text(
+                                    text = destination.label,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         )
                     }
                 }
@@ -158,7 +165,14 @@ fun DoxivaAppShell(container: AppContainer) {
                                     contentDescription = destination.label
                                 )
                             },
-                            label = { Text(destination.label) }
+                            label = {
+                                Text(
+                                    text = destination.label,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         )
                     }
                 }
@@ -230,6 +244,8 @@ fun DoxivaAppShell(container: AppContainer) {
             composable(DoxivaRoute.DOCUMENTS) {
                 DocumentsScreen(
                     documentRepository = container.documentRepository,
+                    pageRepository = container.documentPageRepository,
+                    storageAdapter = container.storageAdapter,
                     folderRepository = container.folderRepository,
                     groupRepository = container.documentGroupRepository,
                     preferencesRepository = container.userPreferencesRepository,
@@ -319,7 +335,8 @@ fun DoxivaAppShell(container: AppContainer) {
                     pinLockManager = container.pinLockManager,
                     localStorage = container.storageAdapter,
                     remoteStorage = container.googleDriveStorageAdapter,
-                    syncStatusDao = container.database.syncStatusDao()
+                    syncStatusDao = container.database.syncStatusDao(),
+                    onBack = { navController.popBackStack() }
                 )
             }
         }

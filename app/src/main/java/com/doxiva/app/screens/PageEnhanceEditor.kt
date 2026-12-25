@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,11 +53,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,16 +96,25 @@ fun PageEnhanceEditor(
     imageProcessor: DocumentImageProcessor,
     onApplyToPage: (ImageProcessingSettings) -> Unit,
     onApplyToAll: (ImageProcessingSettings) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    initialCropMode: Boolean = true
 ) {
     var settings by remember(page.id) { mutableStateOf(page.processingSettings) }
     val undoStack = remember(page.id) { mutableStateListOf<ImageProcessingSettings>() }
     val redoStack = remember(page.id) { mutableStateListOf<ImageProcessingSettings>() }
 
-    var isEditingCrop by remember { mutableStateOf(false) }
+    var isEditingCrop by remember(page.id) { mutableStateOf(initialCropMode) }
+    var hasEditedCrop by remember(page.id) { mutableStateOf(false) }
     var compareOriginal by remember { mutableStateOf(false) }
     var showAdjustments by remember { mutableStateOf(false) }
     var isProcessingPreview by remember { mutableStateOf(false) }
+
+    // Apply late auto-detected crop quad only if the user hasn't dragged corners yet.
+    LaunchedEffect(page.processingSettings.cropQuad) {
+        if (!hasEditedCrop && page.processingSettings.cropQuad != settings.cropQuad) {
+            settings = settings.copy(cropQuad = page.processingSettings.cropQuad)
+        }
+    }
 
     val updateSettings: (ImageProcessingSettings) -> Unit = { next ->
         if (next != settings) {
@@ -144,6 +157,7 @@ fun PageEnhanceEditor(
     Scaffold(
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0),
                 title = { Text(if (isEditingCrop) "Adjust Corners" else "Enhance Page") },
                 navigationIcon = {
                     IconButton(onClick = onDismiss) {
@@ -191,11 +205,12 @@ fun PageEnhanceEditor(
                 Spacer(modifier = Modifier.height(4.dp))
             }
 
-            // Large Document Preview
+            // Large Document Preview (guaranteed visible even with adjustments expanded)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .heightIn(min = 200.dp)
                     .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
             ) {
@@ -210,7 +225,10 @@ fun PageEnhanceEditor(
                         if (isEditingCrop) {
                             QuadCropOverlay(
                                 quad = settings.cropQuad,
+                                imageWidth = previewBitmap!!.width,
+                                imageHeight = previewBitmap!!.height,
                                 onQuadChange = { updated ->
+                                    hasEditedCrop = true
                                     settings = settings.copy(cropQuad = updated)
                                 }
                             )
@@ -238,36 +256,54 @@ fun PageEnhanceEditor(
 
             Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
 
-            // Quick toolbar: Crop, Rotate, Compare Before/After
+            // Compact toolbar: Crop, Rotate, Compare Before/After
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.xs)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 OutlinedButton(
                     onClick = { isEditingCrop = !isEditingCrop },
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.weight(1f).height(34.dp)
                 ) {
-                    Icon(Icons.Outlined.Crop, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Crop, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(if (isEditingCrop) "Done Crop" else "Crop")
+                    Text(
+                        if (isEditingCrop) "Done" else "Crop",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
                 OutlinedButton(
                     onClick = {
                         updateSettings(settings.copy(rotationDegrees = (settings.rotationDegrees + 90) % 360))
                     },
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.weight(1f).height(34.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Rotate")
+                    Text(
+                        "Rotate",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
                 OutlinedButton(
                     onClick = { compareOriginal = !compareOriginal },
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.weight(1f).height(34.dp)
                 ) {
-                    Icon(Icons.Outlined.Compare, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Compare, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(if (compareOriginal) "After" else "Before")
+                    Text(
+                        if (compareOriginal) "After" else "Before",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
 
@@ -299,8 +335,13 @@ fun PageEnhanceEditor(
 
             // Expandable 11-control Manual Adjustments Panel
             TextButton(
-                onClick = { showAdjustments = !showAdjustments },
-                modifier = Modifier.fillMaxWidth()
+                onClick = {
+                    val opening = !showAdjustments
+                    showAdjustments = opening
+                    if (opening) isEditingCrop = false
+                },
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                modifier = Modifier.fillMaxWidth().height(32.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -319,7 +360,7 @@ fun PageEnhanceEditor(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(190.dp)
+                        .height(150.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
                     AdjustmentSlider("Brightness", settings.brightness, -0.5f..0.5f, "${(settings.brightness * 100).roundToInt()}%") {
@@ -368,15 +409,17 @@ fun PageEnhanceEditor(
             ) {
                 OutlinedButton(
                     onClick = { onApplyToAll(settings) },
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.weight(1f).height(40.dp)
                 ) {
-                    Text("Apply to All")
+                    Text("Apply to All", maxLines = 1, softWrap = false)
                 }
                 Button(
                     onClick = { onApplyToPage(settings) },
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.weight(1f).height(40.dp)
                 ) {
-                    Text("Apply")
+                    Text("Apply", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -477,34 +520,63 @@ private fun AdjustmentSlider(
 @Composable
 private fun QuadCropOverlay(
     quad: DocumentQuad,
+    imageWidth: Int,
+    imageHeight: Int,
     onQuadChange: (DocumentQuad) -> Unit
 ) {
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var activeHandle by remember { mutableStateOf<Int?>(null) }
+    val latestQuad by rememberUpdatedState(quad)
+    val latestOnQuadChange by rememberUpdatedState(onQuadChange)
+    val latestImageW by rememberUpdatedState(imageWidth)
+    val latestImageH by rememberUpdatedState(imageHeight)
 
     val primaryColor = MaterialTheme.colorScheme.primary
+    val touchRadiusPx = with(androidx.compose.ui.platform.LocalDensity.current) { 48.dp.toPx() }
+
+    fun computeFitRect(boxW: Float, boxH: Float, imgW: Int, imgH: Int): androidx.compose.ui.geometry.Rect {
+        if (imgW <= 0 || imgH <= 0 || boxW <= 0f || boxH <= 0f) {
+            return androidx.compose.ui.geometry.Rect(0f, 0f, boxW, boxH)
+        }
+        val imgAspect = imgW.toFloat() / imgH.toFloat()
+        val boxAspect = boxW / boxH
+        return if (imgAspect > boxAspect) {
+            val drawH = boxW / imgAspect
+            val top = (boxH - drawH) / 2f
+            androidx.compose.ui.geometry.Rect(0f, top, boxW, top + drawH)
+        } else {
+            val drawW = boxH * imgAspect
+            val left = (boxW - drawW) / 2f
+            androidx.compose.ui.geometry.Rect(left, 0f, left + drawW, boxH)
+        }
+    }
 
     Canvas(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { canvasSize = it }
-            .pointerInput(quad, canvasSize) {
+            .pointerInput(canvasSize) {
                 if (canvasSize.width <= 0 || canvasSize.height <= 0) return@pointerInput
                 detectDragGestures(
                     onDragStart = { offset ->
-                        val w = canvasSize.width.toFloat()
-                        val h = canvasSize.height.toFloat()
+                        val rect = computeFitRect(
+                            canvasSize.width.toFloat(),
+                            canvasSize.height.toFloat(),
+                            latestImageW,
+                            latestImageH
+                        )
+                        val q = latestQuad
                         val corners = listOf(
-                            Offset(quad.topLeft.x * w, quad.topLeft.y * h),
-                            Offset(quad.topRight.x * w, quad.topRight.y * h),
-                            Offset(quad.bottomRight.x * w, quad.bottomRight.y * h),
-                            Offset(quad.bottomLeft.x * w, quad.bottomLeft.y * h)
+                            Offset(rect.left + q.topLeft.x * rect.width, rect.top + q.topLeft.y * rect.height),
+                            Offset(rect.left + q.topRight.x * rect.width, rect.top + q.topRight.y * rect.height),
+                            Offset(rect.left + q.bottomRight.x * rect.width, rect.top + q.bottomRight.y * rect.height),
+                            Offset(rect.left + q.bottomLeft.x * rect.width, rect.top + q.bottomLeft.y * rect.height)
                         )
                         val nearest = corners.withIndex().minByOrNull { (_, c) ->
                             hypot(c.x - offset.x, c.y - offset.y)
                         }
                         activeHandle = if (nearest != null &&
-                            hypot(nearest.value.x - offset.x, nearest.value.y - offset.y) < 96f
+                            hypot(nearest.value.x - offset.x, nearest.value.y - offset.y) <= touchRadiusPx
                         ) {
                             nearest.index
                         } else {
@@ -514,27 +586,34 @@ private fun QuadCropOverlay(
                     onDragEnd = { activeHandle = null },
                     onDragCancel = { activeHandle = null },
                     onDrag = { change, dragAmount ->
-                        change.consume()
                         val handle = activeHandle ?: return@detectDragGestures
-                        val dx = dragAmount.x / canvasSize.width.toFloat()
-                        val dy = dragAmount.y / canvasSize.height.toFloat()
+                        change.consume()
+                        val rect = computeFitRect(
+                            canvasSize.width.toFloat(),
+                            canvasSize.height.toFloat(),
+                            latestImageW,
+                            latestImageH
+                        )
+                        if (rect.width <= 0f || rect.height <= 0f) return@detectDragGestures
+                        val dx = dragAmount.x / rect.width
+                        val dy = dragAmount.y / rect.height
+                        val q = latestQuad
                         val updated = when (handle) {
-                            0 -> quad.copy(topLeft = NormalizedPoint(quad.topLeft.x + dx, quad.topLeft.y + dy).clamped())
-                            1 -> quad.copy(topRight = NormalizedPoint(quad.topRight.x + dx, quad.topRight.y + dy).clamped())
-                            2 -> quad.copy(bottomRight = NormalizedPoint(quad.bottomRight.x + dx, quad.bottomRight.y + dy).clamped())
-                            else -> quad.copy(bottomLeft = NormalizedPoint(quad.bottomLeft.x + dx, quad.bottomLeft.y + dy).clamped())
+                            0 -> q.copy(topLeft = NormalizedPoint(q.topLeft.x + dx, q.topLeft.y + dy).clamped())
+                            1 -> q.copy(topRight = NormalizedPoint(q.topRight.x + dx, q.topRight.y + dy).clamped())
+                            2 -> q.copy(bottomRight = NormalizedPoint(q.bottomRight.x + dx, q.bottomRight.y + dy).clamped())
+                            else -> q.copy(bottomLeft = NormalizedPoint(q.bottomLeft.x + dx, q.bottomLeft.y + dy).clamped())
                         }
-                        onQuadChange(updated)
+                        latestOnQuadChange(updated)
                     }
                 )
             }
     ) {
-        val w = size.width
-        val h = size.height
-        val tl = Offset(quad.topLeft.x * w, quad.topLeft.y * h)
-        val tr = Offset(quad.topRight.x * w, quad.topRight.y * h)
-        val br = Offset(quad.bottomRight.x * w, quad.bottomRight.y * h)
-        val bl = Offset(quad.bottomLeft.x * w, quad.bottomLeft.y * h)
+        val rect = computeFitRect(size.width, size.height, imageWidth, imageHeight)
+        val tl = Offset(rect.left + quad.topLeft.x * rect.width, rect.top + quad.topLeft.y * rect.height)
+        val tr = Offset(rect.left + quad.topRight.x * rect.width, rect.top + quad.topRight.y * rect.height)
+        val br = Offset(rect.left + quad.bottomRight.x * rect.width, rect.top + quad.bottomRight.y * rect.height)
+        val bl = Offset(rect.left + quad.bottomLeft.x * rect.width, rect.top + quad.bottomLeft.y * rect.height)
 
         val path = Path().apply {
             moveTo(tl.x, tl.y)
@@ -543,11 +622,20 @@ private fun QuadCropOverlay(
             lineTo(bl.x, bl.y)
             close()
         }
-        drawPath(path = path, color = primaryColor, style = Stroke(width = 4f))
+        drawPath(path = path, color = primaryColor, style = Stroke(width = 5f))
 
-        listOf(tl, tr, br, bl).forEach { corner ->
-            drawCircle(color = Color.White, radius = 16f, center = corner)
-            drawCircle(color = primaryColor, radius = 12f, center = corner)
+        listOf(tl, tr, br, bl).forEachIndexed { idx, corner ->
+            val isActive = activeHandle == idx
+            drawCircle(
+                color = Color.White,
+                radius = if (isActive) 26f else 20f,
+                center = corner
+            )
+            drawCircle(
+                color = primaryColor,
+                radius = if (isActive) 20f else 14f,
+                center = corner
+            )
         }
     }
 }

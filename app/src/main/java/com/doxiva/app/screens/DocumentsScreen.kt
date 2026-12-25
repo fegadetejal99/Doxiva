@@ -1,10 +1,17 @@
 package com.doxiva.app.screens
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -34,23 +42,29 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.doxiva.core.common.AppResult
 import com.doxiva.core.data.pdf.DocumentExportService
 import com.doxiva.core.data.repository.DocumentGroupRepository
+import com.doxiva.core.data.repository.DocumentPageRepository
 import com.doxiva.core.data.repository.DocumentRepository
 import com.doxiva.core.data.repository.FolderRepository
 import com.doxiva.core.data.repository.UserPreferencesRepository
@@ -60,8 +74,11 @@ import com.doxiva.core.model.Document
 import com.doxiva.core.model.DocumentGroup
 import com.doxiva.core.model.DocumentGroupingMode
 import com.doxiva.core.model.ViewDensity
+import com.doxiva.core.storage.StorageAdapter
 import com.doxiva.core.ui.theme.DoxivaSpacing
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -87,6 +104,8 @@ internal fun formatCompactDocMeta(doc: Document): String {
 @Composable
 fun DocumentsScreen(
     documentRepository: DocumentRepository,
+    pageRepository: DocumentPageRepository,
+    storageAdapter: StorageAdapter,
     folderRepository: FolderRepository,
     groupRepository: DocumentGroupRepository,
     preferencesRepository: UserPreferencesRepository,
@@ -116,6 +135,17 @@ fun DocumentsScreen(
     var deletingDoc by remember { mutableStateOf<Document?>(null) }
     var hardDeletingDocId by remember { mutableStateOf<String?>(null) }
     var showEmptyTrashDialog by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val showErrorIfAny: (AppResult<*>, String?) -> Unit = { res, okMsg ->
+        scope.launch {
+            if (res is AppResult.Error) {
+                snackbarHostState.showSnackbar(res.error.message)
+            } else if (okMsg != null) {
+                snackbarHostState.showSnackbar(okMsg)
+            }
+        }
+    }
 
     val baseList = if (showTrash) deletedDocs else allDocs
     val displayedDocs = remember(baseList, sortOption) {
@@ -129,8 +159,10 @@ fun DocumentsScreen(
     val folderNameMap = remember(folders) { folders.associate { it.id to it.name } }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0),
                 title = {
                     Column {
                         Text(
@@ -348,6 +380,9 @@ fun DocumentsScreen(
                             CompactDocumentItem(
                                 doc = doc,
                                 isTrash = showTrash,
+                                showThumbnail = true,
+                                pageRepository = pageRepository,
+                                storageAdapter = storageAdapter,
                                 onClick = { if (!showTrash) onOpenDocumentDetail(doc.id) },
                                 onOpen = { onOpenDocumentDetail(doc.id) },
                                 onGroup = { groupingDoc = doc },
@@ -384,6 +419,7 @@ fun DocumentsScreen(
                 TextButton(onClick = {
                     scope.launch {
                         documentRepository.rename(target.id, newTitle)
+                            .also { showErrorIfAny(it, "Renamed") }
                         renamingDoc = null
                     }
                 }) { Text("Save") }
@@ -403,6 +439,7 @@ fun DocumentsScreen(
                     TextButton(onClick = {
                         scope.launch {
                             documentRepository.moveToFolder(target.id, null)
+                                .also { showErrorIfAny(it, "Moved to Root") }
                             movingDoc = null
                         }
                     }) { Text("Root") }
@@ -410,6 +447,7 @@ fun DocumentsScreen(
                         TextButton(onClick = {
                             scope.launch {
                                 documentRepository.moveToFolder(target.id, folder.id)
+                                    .also { showErrorIfAny(it, "Moved to ${folder.name}") }
                                 movingDoc = null
                             }
                         }) { Text(folder.name) }
@@ -451,6 +489,7 @@ fun DocumentsScreen(
                 TextButton(onClick = {
                     scope.launch {
                         documentRepository.softDelete(target.id)
+                            .also { showErrorIfAny(it, "Moved to Trash") }
                         deletingDoc = null
                     }
                 }) { Text("Delete") }
@@ -470,6 +509,7 @@ fun DocumentsScreen(
                 TextButton(onClick = {
                     scope.launch {
                         storageCoordinator.permanentlyDeleteDocument(id)
+                            .also { showErrorIfAny(it, "Deleted permanently") }
                         hardDeletingDocId = null
                     }
                 }) { Text("Delete") }
@@ -511,6 +551,9 @@ fun DocumentsScreen(
 fun CompactDocumentItem(
     doc: Document,
     isTrash: Boolean = false,
+    showThumbnail: Boolean = false,
+    pageRepository: DocumentPageRepository? = null,
+    storageAdapter: StorageAdapter? = null,
     onClick: () -> Unit,
     onOpen: () -> Unit = onClick,
     onGroup: (() -> Unit)? = null,
@@ -525,6 +568,28 @@ fun CompactDocumentItem(
 ) {
     var showMenu by remember { mutableStateOf(false) }
 
+    val thumbBitmap by produceState<Bitmap?>(
+        initialValue = null,
+        showThumbnail,
+        doc.id,
+        doc.pageCount
+    ) {
+        if (!showThumbnail || pageRepository == null || storageAdapter == null) return@produceState
+        val pagesRes = pageRepository.getByDocument(doc.id)
+        val firstRef = (pagesRes as? AppResult.Success)
+            ?.data
+            ?.minByOrNull { it.pageOrder }
+            ?.let { it.processedImagePath ?: it.originalImagePath }
+            ?: return@produceState
+        val bytesRes = storageAdapter.read(firstRef)
+        if (bytesRes is AppResult.Success) {
+            value = withContext(Dispatchers.Default) {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                BitmapFactory.decodeByteArray(bytesRes.data, 0, bytesRes.data.size, opts)
+            }
+        }
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -532,12 +597,39 @@ fun CompactDocumentItem(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Column {
+            if (showThumbnail) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bmp = thumbBitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = doc.title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(6.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Description,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = doc.title,
@@ -627,6 +719,7 @@ fun CompactDocumentItem(
                     }
                 }
             }
+        }
         }
     }
 }

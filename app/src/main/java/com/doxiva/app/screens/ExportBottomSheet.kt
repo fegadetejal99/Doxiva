@@ -223,8 +223,8 @@ fun ExportBottomSheet(
                             statusMessage = null
                             when (val res = exportService.export(request)) {
                                 is AppResult.Success -> {
-                                    val shareResult = withContext(Dispatchers.IO) {
-                                        runCatching {
+                                    val shareResult = runCatching {
+                                        val intent = withContext(Dispatchers.IO) {
                                             val exportDir = File(context.cacheDir, "pdf_exports").apply { mkdirs() }
                                             val file = File(exportDir, res.data.fileName)
                                             file.writeBytes(res.data.bytes)
@@ -233,11 +233,13 @@ fun ExportBottomSheet(
                                                 "${context.packageName}.fileprovider",
                                                 file
                                             )
-                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                            Intent(Intent.ACTION_SEND).apply {
                                                 type = res.data.mimeType
                                                 putExtra(Intent.EXTRA_STREAM, uri)
                                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                             }
+                                        }
+                                        withContext(Dispatchers.Main) {
                                             context.startActivity(Intent.createChooser(intent, "Share document"))
                                         }
                                     }

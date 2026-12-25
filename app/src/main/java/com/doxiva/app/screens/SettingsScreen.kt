@@ -18,6 +18,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -76,7 +80,8 @@ fun SettingsScreen(
     pinLockManager: PinLockManager,
     localStorage: StorageAdapter,
     remoteStorage: StorageAdapter,
-    syncStatusDao: SyncStatusDao
+    syncStatusDao: SyncStatusDao,
+    onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val themeMode by preferencesRepository.themeMode
@@ -173,11 +178,21 @@ fun SettingsScreen(
             .verticalScroll(rememberScrollState())
             .padding(DoxivaSpacing.md)
     ) {
-        Text(
-            text = "Settings",
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            onBack?.let { back ->
+                IconButton(onClick = back) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                }
+            }
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+        }
         Spacer(modifier = Modifier.height(DoxivaSpacing.lg))
 
         Text(

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -182,6 +183,16 @@ fun ScanScreen(
                     if (ExportFileNaming.isPdfMimeType(mime, uri.lastPathSegment)) {
                         when (val pdfRes = pdfPageImporter.importPdfPages(uri, sessionCacheDir)) {
                             is AppResult.Success -> {
+                                if (sessionManager.state.value.title.isBlank()) {
+                                    val rawName = uri.lastPathSegment
+                                        ?.substringAfterLast('/')
+                                        ?.substringBeforeLast('.')
+                                        ?.replace('_', ' ')
+                                        ?.trim()
+                                    if (!rawName.isNullOrBlank()) {
+                                        sessionManager.setTitle(rawName)
+                                    }
+                                }
                                 pdfRes.data.forEach { pageFile ->
                                     pdfDrafts.add(
                                         CapturedPageDraft(
@@ -217,6 +228,7 @@ fun ScanScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0),
                 title = {
                     Text(
                         when {
@@ -286,10 +298,13 @@ fun ScanScreen(
                                 scope.launch { sessionManager.autoDetectBoundaries(targetRetake) }
                                 retakingPageId = null
                                 step = CaptureStep.REVIEW
+                                editingPageId = targetRetake
                             } else {
                                 val draft = CapturedPageDraft(sourceUri = uriString, extension = "jpg")
                                 sessionManager.addPage(draft)
                                 scope.launch { sessionManager.autoDetectBoundaries(draft.id) }
+                                step = CaptureStep.REVIEW
+                                editingPageId = draft.id
                             }
                         },
                         onCaptureError = { message ->
@@ -533,9 +548,9 @@ private fun CameraCaptureStep(
             }
         }
 
-        // Bottom camera controls
+        // Bottom camera controls (true-centered shutter button)
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+            color = Color(0xCC0A0E16),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -543,48 +558,49 @@ private fun CameraCaptureStep(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = DoxivaSpacing.lg, vertical = DoxivaSpacing.md),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = DoxivaSpacing.md, vertical = DoxivaSpacing.md),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onOpenGallery) {
-                    Icon(
-                        imageVector = Icons.Outlined.PhotoLibrary,
-                        contentDescription = "Import from gallery"
-                    )
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    IconButton(onClick = onOpenGallery) {
+                        Icon(
+                            imageVector = Icons.Outlined.PhotoLibrary,
+                            contentDescription = "Import images or PDF",
+                            tint = Color.White
+                        )
+                    }
                 }
 
                 Box(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
+                        .border(3.dp, Color.White, CircleShape)
+                        .padding(5.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = if (isCapturing) 0.5f else 1f))
                         .clickable(enabled = !isCapturing) { triggerCapture() },
                     contentAlignment = Alignment.Center
                 ) {
                     if (isCapturing) {
                         CircularProgressIndicator(
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(28.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp),
                             strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.CameraAlt,
-                            contentDescription = "Capture page",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(32.dp)
                         )
                     }
                 }
 
-                FilledTonalButton(
-                    onClick = onFinishCapturing,
-                    enabled = pageCount > 0
-                ) {
-                    Icon(Icons.Outlined.Check, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Done ($pageCount)")
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    if (pageCount > 0) {
+                        FilledTonalButton(
+                            onClick = onFinishCapturing,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text("Done ($pageCount)", maxLines = 1, softWrap = false)
+                        }
+                    }
                 }
             }
         }

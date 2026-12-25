@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import android.widget.Toast
 import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -131,7 +132,8 @@ fun DocumentDetailScreen(
     reminderService: DocumentReminderService,
     exportService: DocumentExportService,
     onBack: () -> Unit,
-    onOpenPdfTools: (String) -> Unit
+    onOpenPdfTools: (String) -> Unit,
+    onAddPages: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -154,6 +156,7 @@ fun DocumentDetailScreen(
     var currentPageIndex by remember { mutableIntStateOf(0) }
     var isGridPages by remember { mutableStateOf(true) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var deletingPage by remember { mutableStateOf<DocumentPage?>(null) }
     var editingPage by remember { mutableStateOf<DocumentPage?>(null) }
     var isSavingEdit by remember { mutableStateOf(false) }
     var previewVersion by remember { mutableIntStateOf(0) }
@@ -407,13 +410,82 @@ fun DocumentDetailScreen(
                     SquarePageGridItem(
                         page = page,
                         pageNumber = idx + 1,
+                        canMoveLeft = idx > 0,
+                        canMoveRight = idx < pages.lastIndex,
+                        canDelete = pages.size > 1,
                         previewVersion = previewVersion,
                         storageAdapter = storageAdapter,
+                        onMoveLeft = {
+                            if (idx > 0 && currentDoc != null) {
+                                scope.launch {
+                                    val mutable = pages.toMutableList()
+                                    val moved = mutable.removeAt(idx)
+                                    mutable.add(idx - 1, moved)
+                                    val renumbered = mutable.mapIndexed { i, p -> p.copy(pageOrder = i + 1) }
+                                    pageRepository.savePages(currentDoc.id, renumbered)
+                                    val updatedDoc = currentDoc.copy(updatedAt = System.currentTimeMillis())
+                                    documentRepository.save(updatedDoc)
+                                    document = updatedDoc
+                                }
+                            }
+                        },
+                        onMoveRight = {
+                            if (idx < pages.lastIndex && currentDoc != null) {
+                                scope.launch {
+                                    val mutable = pages.toMutableList()
+                                    val moved = mutable.removeAt(idx)
+                                    mutable.add(idx + 1, moved)
+                                    val renumbered = mutable.mapIndexed { i, p -> p.copy(pageOrder = i + 1) }
+                                    pageRepository.savePages(currentDoc.id, renumbered)
+                                    val updatedDoc = currentDoc.copy(updatedAt = System.currentTimeMillis())
+                                    documentRepository.save(updatedDoc)
+                                    document = updatedDoc
+                                }
+                            }
+                        },
+                        onDelete = {
+                            if (pages.size > 1 && currentDoc != null) {
+                                deletingPage = page
+                            }
+                        },
                         onClick = {
                             currentPageIndex = idx
                             isGridPages = false
                         }
                     )
+                }
+                item(key = "add_page_tile") {
+                    Card(
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(0.75f)
+                            .clickable { currentDoc?.let { onAddPages(it.id) } }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AddAPhoto,
+                                    contentDescription = "Add pages",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Text(
+                                    text = "Add pages",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
                 }
             }
         } else {
@@ -622,6 +694,44 @@ fun DocumentDetailScreen(
             }
         )
     }
+    deletingPage?.let { pageToDelete ->
+        AlertDialog(
+            onDismissRequest = { deletingPage = null },
+            title = { Text("Delete Page?") },
+            text = { Text("This page will be permanently removed from this document.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val doc = currentDoc
+                    deletingPage = null
+                    if (doc != null && pages.size > 1) {
+                        scope.launch {
+                            pageRepository.deletePage(pageToDelete.id)
+                            // Clean up orphaned page files from storage
+                            pageToDelete.originalImagePath?.let { storageAdapter.delete(it) }
+                            pageToDelete.processedImagePath?.let { storageAdapter.delete(it) }
+                            storageAdapter.delete(
+                                com.doxiva.core.storage.DocumentStorageLayout.pageThumbnailRef(doc.id, pageToDelete.id)
+                            )
+                            val remaining = pages.filterNot { it.id == pageToDelete.id }
+                                .mapIndexed { i, p -> p.copy(pageOrder = i + 1) }
+                            pageRepository.savePages(doc.id, remaining)
+                            val updatedDoc = doc.copy(
+                                pageCount = remaining.size,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                            documentRepository.save(updatedDoc)
+                            document = updatedDoc
+                            currentPageIndex = currentPageIndex.coerceAtMost((remaining.size - 1).coerceAtLeast(0))
+                        }
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingPage = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     val pageToEdit = editingPage
     if (pageToEdit != null) {
         val originalReader = remember(storageAdapter) {
@@ -716,10 +826,17 @@ fun DocumentDetailScreen(
 private fun SquarePageGridItem(
     page: DocumentPage,
     pageNumber: Int,
+    canMoveLeft: Boolean,
+    canMoveRight: Boolean,
+    canDelete: Boolean,
     previewVersion: Int,
     storageAdapter: StorageAdapter,
+    onMoveLeft: () -> Unit,
+    onMoveRight: () -> Unit,
+    onDelete: () -> Unit,
     onClick: () -> Unit
 ) {
+    var showMenu by remember { mutableStateOf(false) }
     val bitmap by produceState<Bitmap?>(initialValue = null, page.id, page.processedImagePath, page.originalImagePath, previewVersion) {
         val ref = page.processedImagePath ?: page.originalImagePath ?: return@produceState
         val bytesRes = storageAdapter.read(ref)
@@ -753,19 +870,57 @@ private fun SquarePageGridItem(
             } else {
                 CircularProgressIndicator(strokeWidth = 2.dp)
             }
-            // OKEN-style bottom translucent page badge (01, 02, ...)
-            Box(
+            // OKEN-style bottom translucent page badge (01, 02, ...) with page actions menu
+            Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .background(androidx.compose.ui.graphics.Color(0x66000000))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .background(androidx.compose.ui.graphics.Color(0x73000000))
+                    .padding(start = 8.dp, end = 2.dp, top = 1.dp, bottom = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
                     text = String.format(Locale.US, "%02d", pageNumber),
                     style = MaterialTheme.typography.labelSmall,
                     color = androidx.compose.ui.graphics.Color.White
                 )
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = "Page actions",
+                            tint = androidx.compose.ui.graphics.Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false }
+                    ) {
+                        if (canMoveLeft) {
+                            DropdownMenuItem(
+                                text = { Text("Move Left") },
+                                onClick = { showMenu = false; onMoveLeft() }
+                            )
+                        }
+                        if (canMoveRight) {
+                            DropdownMenuItem(
+                                text = { Text("Move Right") },
+                                onClick = { showMenu = false; onMoveRight() }
+                            )
+                        }
+                        if (canDelete) {
+                            DropdownMenuItem(
+                                text = { Text("Delete Page", color = MaterialTheme.colorScheme.error) },
+                                onClick = { showMenu = false; onDelete() }
+                            )
+                        }
+                    }
+                }
             }
         }
     }

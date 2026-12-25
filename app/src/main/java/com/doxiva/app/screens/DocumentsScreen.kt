@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Merge
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.outlined.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -172,6 +174,7 @@ fun DocumentsScreen(
     var deletingDoc by remember { mutableStateOf<Document?>(null) }
     var hardDeletingDocId by remember { mutableStateOf<String?>(null) }
     var showEmptyTrashDialog by remember { mutableStateOf(false) }
+    var showCombineDialog by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val showFeedback: (AppResult<*>, String?) -> Unit = { res, okMsg ->
@@ -399,6 +402,16 @@ fun DocumentsScreen(
                                     importLauncher.launch(arrayOf("image/*"))
                                 }
                             )
+                            if (allDocs.size >= 2) {
+                                DropdownMenuItem(
+                                    text = { Text("Combine Docs") },
+                                    leadingIcon = { Icon(Icons.Outlined.Merge, contentDescription = null) },
+                                    onClick = {
+                                        showHeaderMenu = false
+                                        showCombineDialog = true
+                                    }
+                                )
+                            }
                             HorizontalDivider()
                             val nextSort = if (sortOption == DocumentSortOption.MODIFIED_DESC) {
                                 DocumentSortOption.NAME_ASC
@@ -769,6 +782,137 @@ fun DocumentsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { hardDeletingDocId = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showCombineDialog) {
+        var selectedIds by remember { mutableStateOf(emptyList<String>()) }
+        var isCombining by remember { mutableStateOf(false) }
+        val docMap = remember(allDocs) { allDocs.associateBy { it.id } }
+        AlertDialog(
+            onDismissRequest = { if (!isCombining) showCombineDialog = false },
+            title = { Text("Combine Docs") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp)
+                ) {
+                    items(allDocs, key = { it.id }) { doc ->
+                        val selectionOrder = selectedIds.indexOf(doc.id)
+                        val checked = selectionOrder >= 0
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isCombining) {
+                                    selectedIds = if (checked) selectedIds - doc.id else selectedIds + doc.id
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = {
+                                    if (!isCombining) {
+                                        selectedIds = if (it) {
+                                            if (doc.id in selectedIds) selectedIds else selectedIds + doc.id
+                                        } else {
+                                            selectedIds - doc.id
+                                        }
+                                    }
+                                }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = doc.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${doc.pageCount}p",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (checked) {
+                                Text(
+                                    text = "#${selectionOrder + 1}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = selectedIds.size >= 2 && !isCombining,
+                    onClick = {
+                        scope.launch {
+                            isCombining = true
+                            val picked = selectedIds.mapNotNull { docMap[it] }
+                            val newDocId = java.util.UUID.randomUUID().toString()
+                            val now = System.currentTimeMillis()
+                            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(now))
+                            val newDoc = Document(
+                                id = newDocId,
+                                title = "Combined $stamp",
+                                documentType = "scan",
+                                createdAt = now,
+                                updatedAt = now,
+                                folderId = currentFolderId,
+                                pageCount = 0
+                            )
+                            val saveRes = documentRepository.save(newDoc)
+                            if (saveRes is AppResult.Success) {
+                                var order = 1
+                                for (srcDoc in picked) {
+                                    val srcPages = (pageRepository.getByDocument(srcDoc.id) as? AppResult.Success)?.data
+                                        ?.sortedBy { it.pageOrder }.orEmpty()
+                                    for (p in srcPages) {
+                                        val ref = p.processedImagePath ?: p.originalImagePath ?: continue
+                                        val ext = ref.substringAfterLast('.', "jpg").lowercase()
+                                        val bytes = (storageAdapter.read(ref) as? AppResult.Success)?.data ?: continue
+                                        storageCoordinator.savePageOriginal(
+                                            documentId = newDocId,
+                                            pageId = java.util.UUID.randomUUID().toString(),
+                                            pageOrder = order++,
+                                            imageBytes = bytes,
+                                            extension = ext,
+                                            widthPx = p.widthPx,
+                                            heightPx = p.heightPx
+                                        )
+                                    }
+                                }
+                                if (order > 1) {
+                                    val finalDoc = newDoc.copy(pageCount = order - 1, updatedAt = System.currentTimeMillis())
+                                    documentRepository.save(finalDoc)
+                                    showCombineDialog = false
+                                    onOpenDocumentDetail(newDocId)
+                                } else {
+                                    documentRepository.hardDelete(newDocId)
+                                    showFeedback(
+                                        AppResult.Error(com.doxiva.core.common.AppError.NotFound("No readable pages found")),
+                                        null
+                                    )
+                                }
+                            } else {
+                                showFeedback(saveRes, null)
+                            }
+                            isCombining = false
+                        }
+                    }
+                ) {
+                    Text(if (isCombining) "Combining…" else "Combine (${selectedIds.size})")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isCombining, onClick = { showCombineDialog = false }) {
+                    Text("Cancel")
+                }
             }
         )
     }

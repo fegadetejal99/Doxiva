@@ -1076,18 +1076,108 @@ private fun SignaturePadDialog(
     onConfirm: (ByteArray) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val sigDir = remember(context) {
+        File(context.filesDir, "saved_signatures").apply { mkdirs() }
+    }
+    var savedSigFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    LaunchedEffect(sigDir) {
+        savedSigFiles = withContext(Dispatchers.IO) {
+            sigDir.listFiles { f -> f.extension == "png" }?.sortedByDescending { it.lastModified() }.orEmpty()
+        }
+    }
+    var saveForReuse by remember { mutableStateOf(true) }
     val strokes = remember { mutableStateListOf<List<Offset>>() }
     var currentStroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Draw Signature") },
+        title = { Text("Signature") },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (savedSigFiles.isNotEmpty()) {
+                    Text(
+                        text = "Saved signatures",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        savedSigFiles.take(3).forEach { file ->
+                            val bmp by produceState<Bitmap?>(initialValue = null, file.absolutePath, file.lastModified()) {
+                                value = withContext(Dispatchers.IO) {
+                                    runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+                                }
+                            }
+                            if (bmp != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(52.dp)
+                                        .background(Color.White, RoundedCornerShape(8.dp))
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color.White,
+                                        onClick = {
+                                            scope.launch {
+                                                val bytes = withContext(Dispatchers.IO) {
+                                                    runCatching { file.readBytes() }.getOrNull()
+                                                }
+                                                if (bytes != null) onConfirm(bytes)
+                                            }
+                                        },
+                                        modifier = Modifier.matchParentSize()
+                                    ) {
+                                        Image(
+                                            bitmap = bmp!!.asImageBitmap(),
+                                            contentDescription = "Use saved signature",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxSize().padding(4.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            scope.launch {
+                                                val refreshed = withContext(Dispatchers.IO) {
+                                                    file.delete()
+                                                    sigDir.listFiles { f -> f.extension == "png" }
+                                                        ?.sortedByDescending { it.lastModified() }.orEmpty()
+                                                }
+                                                savedSigFiles = refreshed
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(20.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Delete,
+                                            contentDescription = "Delete saved signature",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+
+                Text(
+                    text = "Draw new signature",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(180.dp)
+                        .height(160.dp)
                         .background(Color.White, RoundedCornerShape(10.dp))
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
                         .pointerInput(Unit) {
@@ -1121,8 +1211,20 @@ private fun SignaturePadDialog(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-                TextButton(onClick = { strokes.clear() }) { Text("Clear") }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(
+                            checked = saveForReuse,
+                            onCheckedChange = { saveForReuse = it }
+                        )
+                        Text("Save for reuse", style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(onClick = { strokes.clear() }) { Text("Clear") }
+                }
             }
         },
         confirmButton = {
@@ -1130,6 +1232,16 @@ private fun SignaturePadDialog(
                 enabled = strokes.isNotEmpty(),
                 onClick = {
                     val png = renderStrokesToPng(strokes)
+                    if (saveForReuse) {
+                        runCatching {
+                            val existing = sigDir.listFiles { f -> f.extension == "png" }
+                                ?.sortedBy { it.lastModified() }.orEmpty()
+                            if (existing.size >= 3) {
+                                existing.first().delete()
+                            }
+                            File(sigDir, "sig_${System.currentTimeMillis()}.png").writeBytes(png)
+                        }
+                    }
                     onConfirm(png)
                 }
             ) { Text("Apply") }

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -132,6 +133,8 @@ fun ScanScreen(
     imageProcessor: DocumentImageProcessor,
     pdfPageImporter: PdfPageImporter,
     targetFolderId: String? = null,
+    appendMode: Boolean = false,
+    onAppendPages: (suspend (List<CapturedPageDraft>) -> AppResult<Unit>)? = null,
     onClose: () -> Unit,
     onSaved: () -> Unit
 ) {
@@ -150,7 +153,14 @@ fun ScanScreen(
     var editingPageId by remember { mutableStateOf<String?>(null) }
     var duplicateWarningTitles by remember { mutableStateOf<List<String>?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    var appendError by remember { mutableStateOf<String?>(null) }
+    var isAppending by remember { mutableStateOf(false) }
     var isCapturing by remember { mutableStateOf(false) }
+    var isIdCardMode by remember { mutableStateOf(false) }
+    var idCardFrontFile by remember { mutableStateOf<File?>(null) }
+    var idCardEditingDraft by remember { mutableStateOf<CapturedPageDraft?>(null) }
+    var idCardEditingIsBack by remember { mutableStateOf(false) }
+    var isProcessingIdCard by remember { mutableStateOf(false) }
 
     val sessionCacheDir = remember(context) {
         File(context.cacheDir, "scan_session").apply { mkdirs() }
@@ -215,7 +225,10 @@ fun ScanScreen(
                 }
 
                 val allNew = imageDrafts + pdfDrafts
-                if (allNew.isNotEmpty()) {
+                if (isIdCardMode && imageDrafts.size == 1 && pdfDrafts.isEmpty() && retakingPageId == null) {
+                    idCardEditingIsBack = idCardFrontFile != null
+                    idCardEditingDraft = imageDrafts.first()
+                } else if (allNew.isNotEmpty()) {
                     sessionManager.addPages(allNew)
                     step = CaptureStep.REVIEW
                     if (imageDrafts.size == 1 && pdfDrafts.isEmpty()) {
@@ -246,6 +259,9 @@ fun ScanScreen(
                     Text(
                         when {
                             retakingPageId != null -> "Retake Page"
+                            step == CaptureStep.CAMERA && isIdCardMode && idCardFrontFile == null -> "ID Card • Front"
+                            step == CaptureStep.CAMERA && isIdCardMode -> "ID Card • Back"
+                            step == CaptureStep.CAMERA && appendMode -> "Add Pages"
                             step == CaptureStep.CAMERA -> "Scan Document"
                             else -> "Review (${state.pages.size} ${if (state.pages.size == 1) "page" else "pages"})"
                         }
@@ -297,7 +313,13 @@ fun ScanScreen(
                         cameraError = cameraError,
                         isCapturing = isCapturing,
                         pageCount = state.pages.size,
+                        isIdCardMode = isIdCardMode,
+                        idCardStepLabel = if (idCardFrontFile == null) "Capture Front" else "Capture Back",
                         sessionCacheDir = sessionCacheDir,
+                        onToggleIdCardMode = {
+                            isIdCardMode = !isIdCardMode
+                            idCardFrontFile = null
+                        },
                         onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                         onOpenGallery = openGallery,
                         onOpenPdfPicker = openPdfPicker,
@@ -305,6 +327,30 @@ fun ScanScreen(
                         onCaptureSuccess = { file ->
                             isCapturing = false
                             cameraError = null
+                            if (isIdCardMode && retakingPageId == null) {
+                                idCardEditingIsBack = idCardFrontFile != null
+                                val draft = CapturedPageDraft(
+                                    sourceUri = Uri.fromFile(file).toString(),
+                                    extension = "jpg"
+                                )
+                                idCardEditingDraft = draft
+                                // Run auto-detection so corners snap onto the card when possible
+                                scope.launch {
+                                    val bytesRes = imageReader.readOriginalBytes(draft.sourceUri)
+                                    if (bytesRes is AppResult.Success) {
+                                        val quadRes = imageProcessor.detectDocumentQuad(bytesRes.data.bytes)
+                                        if (quadRes is AppResult.Success && !quadRes.data.isFullFrame()) {
+                                            val current = idCardEditingDraft
+                                            if (current != null && current.id == draft.id) {
+                                                idCardEditingDraft = current.copy(
+                                                    processingSettings = current.processingSettings.copy(cropQuad = quadRes.data)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                return@CameraCaptureStep
+                            }
                             val uriString = Uri.fromFile(file).toString()
                             val targetRetake = retakingPageId
                             if (targetRetake != null) {
@@ -338,8 +384,9 @@ fun ScanScreen(
                     ReviewPagesStep(
                         pages = state.pages,
                         title = state.title,
-                        isSaving = state.isSaving,
-                        errorMessage = state.errorMessage,
+                        isSaving = state.isSaving || isAppending,
+                        errorMessage = appendError ?: state.errorMessage,
+                        appendMode = appendMode,
                         imageReader = imageReader,
                         imageProcessor = imageProcessor,
                         onTitleChange = sessionManager::setTitle,
@@ -366,6 +413,20 @@ fun ScanScreen(
                         onAddFromPdf = openPdfPicker,
                         onSave = {
                             scope.launch {
+                                if (appendMode && onAppendPages != null) {
+                                    if (isAppending) return@launch
+                                    isAppending = true
+                                    appendError = null
+                                    val res = onAppendPages(state.pages)
+                                    isAppending = false
+                                    if (res is AppResult.Success) {
+                                        sessionCacheDir.listFiles()?.forEach { it.delete() }
+                                        onSaved()
+                                    } else if (res is AppResult.Error) {
+                                        appendError = res.error.message
+                                    }
+                                    return@launch
+                                }
                                 val dups = sessionManager.findPossibleDuplicates()
                                 if (dups.isNotEmpty()) {
                                     duplicateWarningTitles = dups.map { it.title }
@@ -388,6 +449,71 @@ fun ScanScreen(
         }
     }
 
+    val activeIdDraft = idCardEditingDraft
+    if (activeIdDraft != null) {
+        val isBack = idCardEditingIsBack
+        val handleIdCardApply: (com.doxiva.core.model.ImageProcessingSettings) -> Unit = { updatedSettings ->
+            idCardEditingDraft = null
+            scope.launch {
+                isProcessingIdCard = true
+                val rawRes = imageReader.readOriginalBytes(activeIdDraft.sourceUri)
+                if (rawRes !is AppResult.Success) {
+                    isProcessingIdCard = false
+                    cameraError = "Unable to read captured card image"
+                    return@launch
+                }
+                val processedBytes = if (!updatedSettings.isIdentity) {
+                    (imageProcessor.processImage(rawRes.data.bytes, updatedSettings) as? AppResult.Success)
+                        ?.data?.bytes ?: rawRes.data.bytes
+                } else {
+                    rawRes.data.bytes
+                }
+                val sideFile = File(sessionCacheDir, "id_side_${UUID.randomUUID()}.jpg")
+                withContext(Dispatchers.IO) { sideFile.writeBytes(processedBytes) }
+
+                if (!isBack) {
+                    idCardFrontFile = sideFile
+                } else {
+                    val front = idCardFrontFile
+                    idCardFrontFile = null
+                    isIdCardMode = false
+                    if (front != null) {
+                        val combined = combineIdCardFrontBack(front, sideFile, sessionCacheDir)
+                        front.delete()
+                        sideFile.delete()
+                        if (combined != null) {
+                            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                            if (sessionManager.state.value.title.isBlank()) {
+                                sessionManager.setTitle("ID Card $today")
+                            }
+                            sessionManager.addPage(
+                                CapturedPageDraft(
+                                    sourceUri = Uri.fromFile(combined).toString(),
+                                    extension = "jpg"
+                                )
+                            )
+                            step = CaptureStep.REVIEW
+                        } else {
+                            cameraError = "Failed to combine ID card sides"
+                        }
+                    } else {
+                        sideFile.delete()
+                    }
+                }
+                isProcessingIdCard = false
+            }
+        }
+        PageEnhanceEditor(
+            page = activeIdDraft,
+            imageReader = imageReader,
+            imageProcessor = imageProcessor,
+            initialCropMode = true,
+            onApplyToPage = handleIdCardApply,
+            onApplyToAll = handleIdCardApply,
+            onDismiss = { idCardEditingDraft = null }
+        )
+    }
+
     val pageBeingEdited = state.pages.firstOrNull { it.id == editingPageId }
     if (pageBeingEdited != null) {
         PageEnhanceEditor(
@@ -404,6 +530,24 @@ fun ScanScreen(
             },
             onDismiss = { editingPageId = null }
         )
+    }
+
+    if (isProcessingIdCard) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = {}) {
+            Surface(shape = MaterialTheme.shapes.large, tonalElevation = 6.dp) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        text = if (idCardFrontFile == null) "Processing front…" else "Combining front & back…",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        }
     }
 
     duplicateWarningTitles?.let { titles ->
@@ -442,7 +586,10 @@ private fun CameraCaptureStep(
     cameraError: String?,
     isCapturing: Boolean,
     pageCount: Int,
+    isIdCardMode: Boolean,
+    idCardStepLabel: String,
     sessionCacheDir: File,
+    onToggleIdCardMode: () -> Unit,
     onRequestPermission: () -> Unit,
     onOpenGallery: () -> Unit,
     onOpenPdfPicker: () -> Unit,
@@ -563,6 +710,35 @@ private fun CameraCaptureStep(
             }
         )
 
+        if (isIdCardMode) {
+            // Subtle card-shaped guide frame + step label so users know which side to capture
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.65f)
+                ) {
+                    Text(
+                        text = if (idCardStepLabel.contains("Front")) "Step 1/2: Capture Front" else "Step 2/2: Capture Back",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1.586f) // Standard ISO/IEC 7810 ID-1 card ratio
+                        .border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(14.dp))
+                )
+            }
+        }
+
         if (cameraError != null) {
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
@@ -663,13 +839,38 @@ private fun CameraCaptureStep(
                 }
 
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    if (pageCount > 0) {
+                    if (pageCount > 0 && !isIdCardMode) {
                         FilledTonalButton(
                             onClick = onFinishCapturing,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier.height(36.dp)
                         ) {
                             Text("Done ($pageCount)", maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isIdCardMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                    else Color.Transparent
+                                )
+                                .clickable(onClick = onToggleIdCardMode)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Badge,
+                                contentDescription = "ID Card mode",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = if (isIdCardMode) idCardStepLabel.substringAfter(" ") else "ID Card",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.95f),
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -684,6 +885,7 @@ private fun ReviewPagesStep(
     title: String,
     isSaving: Boolean,
     errorMessage: String?,
+    appendMode: Boolean = false,
     imageReader: ImageSourceReader,
     imageProcessor: DocumentImageProcessor,
     onTitleChange: (String) -> Unit,
@@ -738,14 +940,33 @@ private fun ReviewPagesStep(
             .padding(horizontal = DoxivaSpacing.md, vertical = DoxivaSpacing.sm),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        OutlinedTextField(
-            value = title,
-            onValueChange = onTitleChange,
-            placeholder = { Text("Document name (optional)") },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
+        if (!appendMode) {
+            OutlinedTextField(
+                value = title,
+                onValueChange = onTitleChange,
+                placeholder = { Text("Document name (optional)") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Smart 1-tap prefix chips for quick naming
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val prefixes = listOf("Bill", "Receipt", "ID", "Medical", "Agreement", "Tax")
+                itemsIndexed(prefixes) { _, prefix ->
+                    val today = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+                    FilterChip(
+                        selected = title.startsWith("$prefix "),
+                        onClick = { onTitleChange("$prefix $today") },
+                        label = { Text(prefix, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.height(30.dp)
+                    )
+                }
+            }
+        }
 
         if (errorMessage != null) {
             Surface(
@@ -991,7 +1212,13 @@ private fun ReviewPagesStep(
                 Spacer(modifier = Modifier.width(DoxivaSpacing.sm))
                 Text("Saving…")
             } else {
-                Text("Save Document (${pages.size} ${if (pages.size == 1) "page" else "pages"})")
+                Text(
+                    if (appendMode) {
+                        "Add ${pages.size} ${if (pages.size == 1) "page" else "pages"}"
+                    } else {
+                        "Save Document (${pages.size} ${if (pages.size == 1) "page" else "pages"})"
+                    }
+                )
             }
         }
     }
@@ -1155,3 +1382,86 @@ private fun isQuadStable(a: DocumentQuad, b: DocumentQuad, tolerance: Float = 0.
         abs(a.topLeft.y - b.topLeft.y) < tolerance &&
         abs(a.bottomRight.x - b.bottomRight.x) < tolerance &&
         abs(a.bottomRight.y - b.bottomRight.y) < tolerance
+
+/**
+ * Composites front and back ID card photos cleanly onto a single A4 white canvas (1240 x 1754).
+ */
+private suspend fun combineIdCardFrontBack(
+    frontFile: File,
+    backFile: File,
+    outputDir: File
+): File? = withContext(Dispatchers.Default) {
+    runCatching {
+        val a4W = 1240
+        val a4H = 1754
+        val marginX = 110
+        val marginY = 120
+        val gap = 90
+        val slotW = a4W - marginX * 2
+        val slotH = (a4H - marginY * 2 - gap) / 2
+
+        val decodeFitted: (File) -> Bitmap? = decode@{ file ->
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1600) sample *= 2
+            val raw = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: return@decode null
+            // Respect EXIF orientation so portrait/sideways captures render upright
+            val rotationDegrees = runCatching {
+                when (android.media.ExifInterface(file.absolutePath).getAttributeInt(
+                    android.media.ExifInterface.TAG_ORIENTATION,
+                    android.media.ExifInterface.ORIENTATION_NORMAL
+                )) {
+                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            }.getOrDefault(0f)
+            if (rotationDegrees != 0f) {
+                val matrix = android.graphics.Matrix().apply { postRotate(rotationDegrees) }
+                Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true).also {
+                    if (it !== raw) raw.recycle()
+                }
+            } else {
+                raw
+            }
+        }
+
+        val frontBmp = decodeFitted(frontFile) ?: return@runCatching null
+        val backBmp = decodeFitted(backFile) ?: run { frontBmp.recycle(); return@runCatching null }
+
+        val result = Bitmap.createBitmap(a4W, a4H, Bitmap.Config.ARGB_8888)
+        result.eraseColor(android.graphics.Color.WHITE)
+        val canvas = android.graphics.Canvas(result)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+        val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.LTGRAY
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 3f
+        }
+
+        fun drawCentered(bmp: Bitmap, slotTop: Int) {
+            val scale = minOf(slotW.toFloat() / bmp.width, slotH.toFloat() / bmp.height)
+            val drawW = (bmp.width * scale).toInt().coerceAtLeast(1)
+            val drawH = (bmp.height * scale).toInt().coerceAtLeast(1)
+            val left = (a4W - drawW) / 2
+            val top = slotTop + (slotH - drawH) / 2
+            val dst = android.graphics.Rect(left, top, left + drawW, top + drawH)
+            canvas.drawBitmap(bmp, null, dst, paint)
+            canvas.drawRect(dst, borderPaint)
+        }
+
+        drawCentered(frontBmp, marginY)
+        drawCentered(backBmp, marginY + slotH + gap)
+
+        frontBmp.recycle()
+        backBmp.recycle()
+
+        val outFile = File(outputDir, "id_card_${UUID.randomUUID()}.jpg")
+        outFile.outputStream().use { result.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        result.recycle()
+        outFile
+    }.getOrNull()
+}

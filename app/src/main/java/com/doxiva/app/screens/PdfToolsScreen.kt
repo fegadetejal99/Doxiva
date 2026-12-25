@@ -17,6 +17,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.Delete
@@ -133,6 +136,11 @@ fun PdfToolsScreen(
     val scope = rememberCoroutineScope()
 
     var currentPdfBytes by remember { mutableStateOf<ByteArray?>(null) }
+    val undoHistory = remember { mutableStateListOf<ByteArray>() }
+    val pushUndoSnapshot: (ByteArray) -> Unit = { prev ->
+        if (undoHistory.size >= 10) undoHistory.removeAt(0)
+        undoHistory.add(prev)
+    }
     var pageCount by remember { mutableIntStateOf(0) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
     var outputFileName by remember { mutableStateOf("document.pdf") }
@@ -157,7 +165,8 @@ fun PdfToolsScreen(
     var sigX by remember { mutableFloatStateOf(0.56f) }
     var sigY by remember { mutableFloatStateOf(0.76f) }
     var sigWidth by remember { mutableFloatStateOf(0.30f) }
-    val sigHeight = (sigWidth * 0.42f).coerceIn(0.06f, 0.28f)
+    var sigRotation by remember { mutableFloatStateOf(0f) }
+    val sigHeight = (sigWidth * 0.42f).coerceIn(0.06f, 0.35f)
     var previewBoxSize by remember { mutableStateOf(IntSize.Zero) }
 
     // Interactive note/annotation placement state (normalized 0..1)
@@ -313,6 +322,22 @@ fun PdfToolsScreen(
                 },
                 actions = {
                     IconButton(
+                        enabled = undoHistory.isNotEmpty() && !isWorking,
+                        onClick = {
+                            val previous = undoHistory.removeAt(undoHistory.lastIndex)
+                            currentPdfBytes = previous
+                            statusMessage = "Undid last change"
+                            scope.launch {
+                                pageCount = (pdfService.getPageCount(previous) as? AppResult.Success)?.data ?: pageCount
+                                if (pageCount > 0) {
+                                    currentPageIndex = currentPageIndex.coerceAtMost(pageCount - 1)
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = "Undo last edit")
+                    }
+                    IconButton(
                         enabled = currentPdfBytes != null && !isWorking,
                         onClick = {
                             val bytes = currentPdfBytes ?: return@IconButton
@@ -353,6 +378,7 @@ fun PdfToolsScreen(
                                         val order = (0 until pageCount).toList()
                                         val res = pdfService.editPdfPages(bytes, order, mapOf(currentPageIndex to 90))
                                         if (res is AppResult.Success) {
+                                            pushUndoSnapshot(bytes)
                                             currentPdfBytes = res.data
                                             statusMessage = "Rotated page ${currentPageIndex + 1}"
                                         } else if (res is AppResult.Error) {
@@ -373,6 +399,7 @@ fun PdfToolsScreen(
                                         val order = (0 until pageCount).filter { it != currentPageIndex }
                                         val res = pdfService.editPdfPages(bytes, order)
                                         if (res is AppResult.Success) {
+                                            pushUndoSnapshot(bytes)
                                             currentPdfBytes = res.data
                                             pageCount = order.size
                                             currentPageIndex = currentPageIndex.coerceAtMost(pageCount - 1)
@@ -519,20 +546,22 @@ fun PdfToolsScreen(
                                     width = with(androidx.compose.ui.platform.LocalDensity.current) { pxW.toDp() },
                                     height = with(androidx.compose.ui.platform.LocalDensity.current) { pxH.toDp() }
                                 )
+                                .graphicsLayer { rotationZ = sigRotation }
                                 .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.75f), RoundedCornerShape(6.dp))
-                                .pointerInput(previewBoxSize, sigWidth, sigHeight) {
-                                    detectDragGestures { change, dragAmount ->
-                                        change.consume()
+                                .pointerInput(previewBoxSize) {
+                                    detectTransformGestures { _, pan, zoom, rotation ->
                                         if (boxW > 0f && boxH > 0f) {
-                                            sigX = (sigX + dragAmount.x / boxW).coerceIn(0f, 1f - sigWidth)
-                                            sigY = (sigY + dragAmount.y / boxH).coerceIn(0f, 1f - sigHeight)
+                                            sigWidth = (sigWidth * zoom).coerceIn(0.10f, 0.85f)
+                                            sigRotation = (sigRotation + rotation) % 360f
+                                            sigX = (sigX + pan.x / boxW).coerceIn(0f, (1f - sigWidth).coerceAtLeast(0f))
+                                            sigY = (sigY + pan.y / boxH).coerceIn(0f, (1f - sigHeight).coerceAtLeast(0f))
                                         }
                                     }
                                 }
                         ) {
                             Image(
                                 bitmap = sigBmp.asImageBitmap(),
-                                contentDescription = "Drag to position signature",
+                                contentDescription = "Drag, pinch, or rotate signature",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize().padding(2.dp)
                             )
@@ -569,12 +598,12 @@ fun PdfToolsScreen(
                                     },
                                     RoundedCornerShape(4.dp)
                                 )
-                                .pointerInput(previewBoxSize, noteWidth, noteHeight) {
-                                    detectDragGestures { change, dragAmount ->
-                                        change.consume()
+                                .pointerInput(previewBoxSize, noteHeight) {
+                                    detectTransformGestures { _, pan, zoom, _ ->
                                         if (boxW > 0f && boxH > 0f) {
-                                            noteX = (noteX + dragAmount.x / boxW).coerceIn(0f, 1f - noteWidth)
-                                            noteY = (noteY + dragAmount.y / boxH).coerceIn(0f, 1f - noteHeight)
+                                            noteWidth = (noteWidth * zoom).coerceIn(0.14f, 0.90f)
+                                            noteX = (noteX + pan.x / boxW).coerceIn(0f, (1f - noteWidth).coerceAtLeast(0f))
+                                            noteY = (noteY + pan.y / boxH).coerceIn(0f, (1f - noteHeight).coerceAtLeast(0f))
                                         }
                                     }
                                 },
@@ -666,21 +695,10 @@ fun PdfToolsScreen(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = DoxivaSpacing.sm, vertical = DoxivaSpacing.xs)) {
                         Text(
-                            text = "Drag ${pendingNoteType!!.name.lowercase()} on page to position",
+                            text = "Drag to move • Pinch to resize",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (pendingNoteType != PdfAnnotationType.TEXT) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Width", style = MaterialTheme.typography.labelSmall)
-                                Slider(
-                                    value = noteWidth,
-                                    onValueChange = { noteWidth = it.coerceIn(0.15f, 0.88f) },
-                                    valueRange = 0.15f..0.88f,
-                                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
-                                )
-                            }
-                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
@@ -710,6 +728,7 @@ fun PdfToolsScreen(
                                         )
                                     )
                                     if (res is AppResult.Success) {
+                                        pushUndoSnapshot(pdfBytes)
                                         currentPdfBytes = res.data
                                         pendingNoteType = null
                                         pendingNoteText = ""
@@ -734,19 +753,10 @@ fun PdfToolsScreen(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = DoxivaSpacing.sm, vertical = DoxivaSpacing.xs)) {
                         Text(
-                            text = "Drag signature on page to position",
+                            text = "Drag to move • Pinch to resize • Twist to rotate",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Size", style = MaterialTheme.typography.labelSmall)
-                            Slider(
-                                value = sigWidth,
-                                onValueChange = { sigWidth = it.coerceIn(0.14f, 0.55f) },
-                                valueRange = 0.14f..0.55f,
-                                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
-                            )
-                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
@@ -754,23 +764,31 @@ fun PdfToolsScreen(
                             TextButton(onClick = {
                                 pendingSignatureBytes = null
                                 pendingSignatureBitmap = null
+                                sigRotation = 0f
                             }) { Text("Remove") }
                             TextButton(onClick = {
                                 pendingSignatureBytes = null
                                 pendingSignatureBitmap = null
+                                sigRotation = 0f
                                 showSignatureDialog = true
                             }) { Text("Redraw") }
                             Button(onClick = {
                                 val pdfBytes = currentPdfBytes ?: return@Button
                                 val sigBytes = pendingSignatureBytes ?: return@Button
+                                val rotDeg = sigRotation
                                 val pdfNormY = (1f - sigY - sigHeight).coerceIn(0f, 1f - sigHeight)
                                 scope.launch {
                                     isWorking = true
+                                    val finalSigBytes = if (kotlin.math.abs(rotDeg) > 0.5f) {
+                                        rotatePngTransparent(sigBytes, rotDeg) ?: sigBytes
+                                    } else {
+                                        sigBytes
+                                    }
                                     val res = pdfService.addAnnotationsAndSignature(
                                         pdfBytes,
                                         signature = PdfSignatureSpec(
                                             pageIndex = currentPageIndex,
-                                            signaturePngBytes = sigBytes,
+                                            signaturePngBytes = finalSigBytes,
                                             normalizedX = sigX,
                                             normalizedY = pdfNormY,
                                             normalizedWidth = sigWidth,
@@ -778,9 +796,11 @@ fun PdfToolsScreen(
                                         )
                                     )
                                     if (res is AppResult.Success) {
+                                        pushUndoSnapshot(pdfBytes)
                                         currentPdfBytes = res.data
                                         pendingSignatureBytes = null
                                         pendingSignatureBitmap = null
+                                        sigRotation = 0f
                                         statusMessage = "Signature applied to page ${currentPageIndex + 1}"
                                     } else if (res is AppResult.Error) {
                                         errorMessage = res.error.message
@@ -1006,7 +1026,8 @@ fun PdfToolsScreen(
                 sigX = 0.56f
                 sigY = 0.76f
                 sigWidth = 0.30f
-                statusMessage = "Drag signature on page, resize if needed, then tap Apply"
+                sigRotation = 0f
+                statusMessage = "Drag, pinch, or rotate signature, then tap Apply"
             },
             onDismiss = { showSignatureDialog = false }
         )
@@ -1117,6 +1138,24 @@ private fun SignaturePadDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+private fun rotatePngTransparent(pngBytes: ByteArray, degrees: Float): ByteArray? {
+    val src = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size) ?: return null
+    return try {
+        val matrix = android.graphics.Matrix().apply { postRotate(degrees) }
+        val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+        try {
+            ByteArrayOutputStream().use { out ->
+                rotated.compress(Bitmap.CompressFormat.PNG, 100, out)
+                out.toByteArray()
+            }
+        } finally {
+            if (rotated !== src) rotated.recycle()
+        }
+    } finally {
+        src.recycle()
+    }
 }
 
 private fun renderStrokesToPng(strokes: List<List<Offset>>): ByteArray {

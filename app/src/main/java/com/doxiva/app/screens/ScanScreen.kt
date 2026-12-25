@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -222,7 +223,10 @@ fun ScanScreen(
     }
 
     val openGallery: () -> Unit = {
-        importLauncher.launch(arrayOf("image/*", "application/pdf"))
+        importLauncher.launch(arrayOf("image/*"))
+    }
+    val openPdfPicker: () -> Unit = {
+        importLauncher.launch(arrayOf("application/pdf"))
     }
 
     Scaffold(
@@ -287,6 +291,7 @@ fun ScanScreen(
                         sessionCacheDir = sessionCacheDir,
                         onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                         onOpenGallery = openGallery,
+                        onOpenPdfPicker = openPdfPicker,
                         onCaptureStarted = { isCapturing = true },
                         onCaptureSuccess = { file ->
                             isCapturing = false
@@ -422,6 +427,7 @@ private fun CameraCaptureStep(
     sessionCacheDir: File,
     onRequestPermission: () -> Unit,
     onOpenGallery: () -> Unit,
+    onOpenPdfPicker: () -> Unit,
     onCaptureStarted: () -> Unit,
     onCaptureSuccess: (File) -> Unit,
     onCaptureError: (String) -> Unit,
@@ -467,6 +473,15 @@ private fun CameraCaptureStep(
                 Icon(Icons.Outlined.PhotoLibrary, contentDescription = null)
                 Spacer(modifier = Modifier.width(DoxivaSpacing.sm))
                 Text("Import from Gallery")
+            }
+            Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
+            OutlinedButton(
+                onClick = onOpenPdfPicker,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Outlined.PictureAsPdf, contentDescription = null)
+                Spacer(modifier = Modifier.width(DoxivaSpacing.sm))
+                Text("Import PDF Document")
             }
         }
         return
@@ -562,12 +577,50 @@ private fun CameraCaptureStep(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    IconButton(onClick = onOpenGallery) {
-                        Icon(
-                            imageVector = Icons.Outlined.PhotoLibrary,
-                            contentDescription = "Import images or PDF",
-                            tint = Color.White
-                        )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onOpenGallery)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoLibrary,
+                                contentDescription = "Import images",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "Gallery",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.9f),
+                                maxLines = 1
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onOpenPdfPicker)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PictureAsPdf,
+                                contentDescription = "Import PDF",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "PDF",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.9f),
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 

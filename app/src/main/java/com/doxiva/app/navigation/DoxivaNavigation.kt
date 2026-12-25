@@ -1,15 +1,32 @@
 package com.doxiva.app.navigation
 
 import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.doxiva.app.IncomingShareHelper
+import com.doxiva.core.common.AppResult
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CameraAlt
-import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -36,8 +53,6 @@ import com.doxiva.app.AppContainer
 import com.doxiva.app.screens.DocumentDetailScreen
 import com.doxiva.app.screens.DocumentsScreen
 import com.doxiva.app.screens.FoldersScreen
-import com.doxiva.app.screens.GroupDetailScreen
-import com.doxiva.app.screens.GroupsScreen
 import com.doxiva.app.screens.HomeScreen
 import com.doxiva.app.screens.OnboardingScreen
 import com.doxiva.app.screens.PdfToolsScreen
@@ -76,13 +91,19 @@ private data class TopLevelDestination(
 
 private val topLevelDestinations = listOf(
     TopLevelDestination(DoxivaRoute.DOCUMENTS, "Docs", Icons.Outlined.Description),
-    TopLevelDestination(DoxivaRoute.GROUPS, "Groups", Icons.Outlined.CollectionsBookmark),
-    TopLevelDestination(DoxivaRoute.SEARCH, "Search", Icons.Outlined.Search),
     TopLevelDestination(DoxivaRoute.SCAN, "Scan", Icons.Outlined.CameraAlt)
 )
 
 @Composable
-fun DoxivaAppShell(container: AppContainer) {
+fun DoxivaAppShell(
+    container: AppContainer,
+    incomingShareUris: List<Uri> = emptyList(),
+    onIncomingShareHandled: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isImporting by remember { mutableStateOf(false) }
+
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
@@ -99,6 +120,63 @@ fun DoxivaAppShell(container: AppContainer) {
             }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    val handleImportUris: (List<Uri>, String?, String) -> Unit = { uris, folderId, prefix ->
+        if (uris.isNotEmpty() && !isImporting) {
+            scope.launch {
+                isImporting = true
+                when (
+                    val res = IncomingShareHelper.importUrisAsDocument(
+                        context = context,
+                        container = container,
+                        uris = uris,
+                        folderId = folderId,
+                        defaultTitlePrefix = prefix
+                    )
+                ) {
+                    is AppResult.Success -> {
+                        navController.navigate(DoxivaRoute.documentDetail(res.data.id)) {
+                            launchSingleTop = true
+                        }
+                    }
+                    is AppResult.Error -> {
+                        Toast.makeText(context, res.error.message, Toast.LENGTH_LONG).show()
+                    }
+                }
+                isImporting = false
+            }
+        }
+    }
+
+    LaunchedEffect(incomingShareUris) {
+        if (incomingShareUris.isNotEmpty()) {
+            val uris = incomingShareUris.toList()
+            onIncomingShareHandled()
+            handleImportUris(uris, null, "Shared")
+        }
+    }
+
+    if (isImporting) {
+        Dialog(
+            onDismissRequest = {},
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                tonalElevation = 6.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator()
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text("Importing document…", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
         }
     }
 
@@ -215,7 +293,7 @@ fun DoxivaAppShell(container: AppContainer) {
                     onStartScan = { navController.navigate(DoxivaRoute.SCAN) },
                     onOpenDocuments = { navigateTopLevel(DoxivaRoute.DOCUMENTS) },
                     onOpenFolders = { navigateTopLevel(DoxivaRoute.FOLDERS) },
-                    onOpenGroups = { navController.navigate(DoxivaRoute.GROUPS) },
+                    onOpenGroups = { navigateTopLevel(DoxivaRoute.DOCUMENTS) },
                     onOpenSearch = { navController.navigate(DoxivaRoute.SEARCH) },
                     onOpenPdfTools = { navController.navigate(DoxivaRoute.pdfTools(null)) },
                     onOpenDocumentDetail = { docId -> navController.navigate(DoxivaRoute.documentDetail(docId)) }
@@ -247,14 +325,14 @@ fun DoxivaAppShell(container: AppContainer) {
                     pageRepository = container.documentPageRepository,
                     storageAdapter = container.storageAdapter,
                     folderRepository = container.folderRepository,
-                    groupRepository = container.documentGroupRepository,
                     preferencesRepository = container.userPreferencesRepository,
                     managementCoordinator = container.documentManagementCoordinator,
                     storageCoordinator = container.documentStorageCoordinator,
                     exportService = container.documentExportService,
                     onOpenDocumentDetail = { docId -> navController.navigate(DoxivaRoute.documentDetail(docId)) },
                     onOpenPdfTools = { docId -> navController.navigate(DoxivaRoute.pdfTools(docId)) },
-                    onOpenSettings = { navController.navigate(DoxivaRoute.SETTINGS) }
+                    onOpenSettings = { navController.navigate(DoxivaRoute.SETTINGS) },
+                    onImportFiles = { uris, folderId -> handleImportUris(uris, folderId, "Imported") }
                 )
             }
             composable(
@@ -268,7 +346,6 @@ fun DoxivaAppShell(container: AppContainer) {
                     documentRepository = container.documentRepository,
                     pageRepository = container.documentPageRepository,
                     folderRepository = container.folderRepository,
-                    groupRepository = container.documentGroupRepository,
                     metadataRepository = container.documentMetadataRepository,
                     reminderService = container.reminderService,
                     exportService = container.documentExportService,
@@ -276,26 +353,6 @@ fun DoxivaAppShell(container: AppContainer) {
                     managementCoordinator = container.documentManagementCoordinator,
                     onBack = { navController.popBackStack() },
                     onOpenPdfTools = { id -> navController.navigate(DoxivaRoute.pdfTools(id)) }
-                )
-            }
-            composable(DoxivaRoute.GROUPS) {
-                GroupsScreen(
-                    groupRepository = container.documentGroupRepository,
-                    onOpenGroup = { groupId -> navController.navigate(DoxivaRoute.groupDetail(groupId)) }
-                )
-            }
-            composable(
-                route = DoxivaRoute.GROUP_DETAIL,
-                arguments = listOf(navArgument("groupId") { type = NavType.StringType })
-            ) { backStackEntry ->
-                val rawGroupId = backStackEntry.arguments?.getString("groupId") ?: return@composable
-                val groupId = Uri.decode(rawGroupId)
-                GroupDetailScreen(
-                    groupId = groupId,
-                    groupRepository = container.documentGroupRepository,
-                    documentRepository = container.documentRepository,
-                    onBack = { navController.popBackStack() },
-                    onOpenDocumentDetail = { docId -> navController.navigate(DoxivaRoute.documentDetail(docId)) }
                 )
             }
             composable(

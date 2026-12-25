@@ -69,6 +69,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -225,8 +227,7 @@ fun PageEnhanceEditor(
                         if (isEditingCrop) {
                             QuadCropOverlay(
                                 quad = settings.cropQuad,
-                                imageWidth = previewBitmap!!.width,
-                                imageHeight = previewBitmap!!.height,
+                                bitmap = previewBitmap!!,
                                 onQuadChange = { updated ->
                                     hasEditedCrop = true
                                     settings = settings.copy(cropQuad = updated)
@@ -520,19 +521,28 @@ private fun AdjustmentSlider(
 @Composable
 private fun QuadCropOverlay(
     quad: DocumentQuad,
-    imageWidth: Int,
-    imageHeight: Int,
+    bitmap: Bitmap,
     onQuadChange: (DocumentQuad) -> Unit
 ) {
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var activeHandle by remember { mutableStateOf<Int?>(null) }
-    val latestQuad by rememberUpdatedState(quad)
+    // Keep drag state local so dragging never recomposes the entire editor screen.
+    var localQuad by remember { mutableStateOf(quad) }
+    LaunchedEffect(quad) {
+        if (activeHandle == null) {
+            localQuad = quad
+        }
+    }
+
     val latestOnQuadChange by rememberUpdatedState(onQuadChange)
-    val latestImageW by rememberUpdatedState(imageWidth)
-    val latestImageH by rememberUpdatedState(imageHeight)
+    val latestBitmap by rememberUpdatedState(bitmap)
+    val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
 
     val primaryColor = MaterialTheme.colorScheme.primary
-    val touchRadiusPx = with(androidx.compose.ui.platform.LocalDensity.current) { 48.dp.toPx() }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val touchRadiusPx = with(density) { 52.dp.toPx() }
+    val loupeRadiusPx = with(density) { 54.dp.toPx() }
+    val loupeMarginPx = with(density) { 14.dp.toPx() }
 
     fun computeFitRect(boxW: Float, boxH: Float, imgW: Int, imgH: Int): androidx.compose.ui.geometry.Rect {
         if (imgW <= 0 || imgH <= 0 || boxW <= 0f || boxH <= 0f) {
@@ -562,80 +572,243 @@ private fun QuadCropOverlay(
                         val rect = computeFitRect(
                             canvasSize.width.toFloat(),
                             canvasSize.height.toFloat(),
-                            latestImageW,
-                            latestImageH
+                            latestBitmap.width,
+                            latestBitmap.height
                         )
-                        val q = latestQuad
+                        val q = localQuad
                         val corners = listOf(
                             Offset(rect.left + q.topLeft.x * rect.width, rect.top + q.topLeft.y * rect.height),
                             Offset(rect.left + q.topRight.x * rect.width, rect.top + q.topRight.y * rect.height),
                             Offset(rect.left + q.bottomRight.x * rect.width, rect.top + q.bottomRight.y * rect.height),
                             Offset(rect.left + q.bottomLeft.x * rect.width, rect.top + q.bottomLeft.y * rect.height)
                         )
-                        val nearest = corners.withIndex().minByOrNull { (_, c) ->
+                        val edgeMidpoints = listOf(
+                            Offset((corners[0].x + corners[1].x) / 2f, (corners[0].y + corners[1].y) / 2f), // 4: top
+                            Offset((corners[1].x + corners[2].x) / 2f, (corners[1].y + corners[2].y) / 2f), // 5: right
+                            Offset((corners[2].x + corners[3].x) / 2f, (corners[2].y + corners[3].y) / 2f), // 6: bottom
+                            Offset((corners[3].x + corners[0].x) / 2f, (corners[3].y + corners[0].y) / 2f)  // 7: left
+                        )
+                        val nearestCorner = corners.withIndex().minByOrNull { (_, c) ->
                             hypot(c.x - offset.x, c.y - offset.y)
                         }
-                        activeHandle = if (nearest != null &&
-                            hypot(nearest.value.x - offset.x, nearest.value.y - offset.y) <= touchRadiusPx
-                        ) {
-                            nearest.index
-                        } else {
-                            null
+                        val cornerDist = nearestCorner?.let { hypot(it.value.x - offset.x, it.value.y - offset.y) }
+                            ?: Float.MAX_VALUE
+                        val nearestEdge = edgeMidpoints.withIndex().minByOrNull { (_, e) ->
+                            hypot(e.x - offset.x, e.y - offset.y)
+                        }
+                        val edgeDist = nearestEdge?.let { hypot(it.value.x - offset.x, it.value.y - offset.y) }
+                            ?: Float.MAX_VALUE
+
+                        activeHandle = when {
+                            nearestCorner != null && cornerDist <= touchRadiusPx && cornerDist <= edgeDist + 12f ->
+                                nearestCorner.index
+                            nearestEdge != null && edgeDist <= touchRadiusPx ->
+                                4 + nearestEdge.index
+                            else -> null
                         }
                     },
-                    onDragEnd = { activeHandle = null },
-                    onDragCancel = { activeHandle = null },
+                    onDragEnd = {
+                        if (activeHandle != null) {
+                            latestOnQuadChange(localQuad)
+                        }
+                        activeHandle = null
+                    },
+                    onDragCancel = {
+                        if (activeHandle != null) {
+                            latestOnQuadChange(localQuad)
+                        }
+                        activeHandle = null
+                    },
                     onDrag = { change, dragAmount ->
                         val handle = activeHandle ?: return@detectDragGestures
                         change.consume()
                         val rect = computeFitRect(
                             canvasSize.width.toFloat(),
                             canvasSize.height.toFloat(),
-                            latestImageW,
-                            latestImageH
+                            latestBitmap.width,
+                            latestBitmap.height
                         )
                         if (rect.width <= 0f || rect.height <= 0f) return@detectDragGestures
                         val dx = dragAmount.x / rect.width
                         val dy = dragAmount.y / rect.height
-                        val q = latestQuad
-                        val updated = when (handle) {
+                        val q = localQuad
+                        localQuad = when (handle) {
                             0 -> q.copy(topLeft = NormalizedPoint(q.topLeft.x + dx, q.topLeft.y + dy).clamped())
                             1 -> q.copy(topRight = NormalizedPoint(q.topRight.x + dx, q.topRight.y + dy).clamped())
                             2 -> q.copy(bottomRight = NormalizedPoint(q.bottomRight.x + dx, q.bottomRight.y + dy).clamped())
-                            else -> q.copy(bottomLeft = NormalizedPoint(q.bottomLeft.x + dx, q.bottomLeft.y + dy).clamped())
+                            3 -> q.copy(bottomLeft = NormalizedPoint(q.bottomLeft.x + dx, q.bottomLeft.y + dy).clamped())
+                            4 -> q.copy( // Top edge
+                                topLeft = NormalizedPoint(q.topLeft.x, q.topLeft.y + dy).clamped(),
+                                topRight = NormalizedPoint(q.topRight.x, q.topRight.y + dy).clamped()
+                            )
+                            5 -> q.copy( // Right edge
+                                topRight = NormalizedPoint(q.topRight.x + dx, q.topRight.y).clamped(),
+                                bottomRight = NormalizedPoint(q.bottomRight.x + dx, q.bottomRight.y).clamped()
+                            )
+                            6 -> q.copy( // Bottom edge
+                                bottomLeft = NormalizedPoint(q.bottomLeft.x, q.bottomLeft.y + dy).clamped(),
+                                bottomRight = NormalizedPoint(q.bottomRight.x, q.bottomRight.y + dy).clamped()
+                            )
+                            else -> q.copy( // Left edge
+                                topLeft = NormalizedPoint(q.topLeft.x + dx, q.topLeft.y).clamped(),
+                                bottomLeft = NormalizedPoint(q.bottomLeft.x + dx, q.bottomLeft.y).clamped()
+                            )
                         }
-                        latestOnQuadChange(updated)
                     }
                 )
             }
     ) {
-        val rect = computeFitRect(size.width, size.height, imageWidth, imageHeight)
-        val tl = Offset(rect.left + quad.topLeft.x * rect.width, rect.top + quad.topLeft.y * rect.height)
-        val tr = Offset(rect.left + quad.topRight.x * rect.width, rect.top + quad.topRight.y * rect.height)
-        val br = Offset(rect.left + quad.bottomRight.x * rect.width, rect.top + quad.bottomRight.y * rect.height)
-        val bl = Offset(rect.left + quad.bottomLeft.x * rect.width, rect.top + quad.bottomLeft.y * rect.height)
+        val rect = computeFitRect(size.width, size.height, bitmap.width, bitmap.height)
+        val q = localQuad
+        val normCorners = listOf(q.topLeft, q.topRight, q.bottomRight, q.bottomLeft)
+        val normEdges = listOf(
+            NormalizedPoint((q.topLeft.x + q.topRight.x) / 2f, (q.topLeft.y + q.topRight.y) / 2f),
+            NormalizedPoint((q.topRight.x + q.bottomRight.x) / 2f, (q.topRight.y + q.bottomRight.y) / 2f),
+            NormalizedPoint((q.bottomRight.x + q.bottomLeft.x) / 2f, (q.bottomRight.y + q.bottomLeft.y) / 2f),
+            NormalizedPoint((q.bottomLeft.x + q.topLeft.x) / 2f, (q.bottomLeft.y + q.topLeft.y) / 2f)
+        )
+        val normHandles = normCorners + normEdges
+        val tl = Offset(rect.left + q.topLeft.x * rect.width, rect.top + q.topLeft.y * rect.height)
+        val tr = Offset(rect.left + q.topRight.x * rect.width, rect.top + q.topRight.y * rect.height)
+        val br = Offset(rect.left + q.bottomRight.x * rect.width, rect.top + q.bottomRight.y * rect.height)
+        val bl = Offset(rect.left + q.bottomLeft.x * rect.width, rect.top + q.bottomLeft.y * rect.height)
 
-        val path = Path().apply {
+        // Subtle dark scrim outside the crop quad so the selected document stands out clearly
+        val outerPath = Path().apply {
+            addRect(androidx.compose.ui.geometry.Rect(rect.left, rect.top, rect.right, rect.bottom))
+        }
+        val quadPath = Path().apply {
             moveTo(tl.x, tl.y)
             lineTo(tr.x, tr.y)
             lineTo(br.x, br.y)
             lineTo(bl.x, bl.y)
             close()
         }
-        drawPath(path = path, color = primaryColor, style = Stroke(width = 5f))
+        val scrimPath = Path().apply {
+            op(outerPath, quadPath, androidx.compose.ui.graphics.PathOperation.Difference)
+        }
+        drawPath(path = scrimPath, color = Color.Black.copy(alpha = 0.35f))
 
-        listOf(tl, tr, br, bl).forEachIndexed { idx, corner ->
+        drawPath(path = quadPath, color = primaryColor, style = Stroke(width = 5f))
+
+        // Edge midpoint handles (pill bars aligned along each edge)
+        val edgePairs = listOf(tl to tr, tr to br, br to bl, bl to tl)
+        edgePairs.forEachIndexed { idx, (a, b) ->
+            val mid = Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+            val edgeLen = hypot(b.x - a.x, b.y - a.y)
+            if (edgeLen > 56f) {
+                val ux = (b.x - a.x) / edgeLen
+                val uy = (b.y - a.y) / edgeLen
+                val halfBar = minOf(22f, edgeLen * 0.22f)
+                val p1 = Offset(mid.x - ux * halfBar, mid.y - uy * halfBar)
+                val p2 = Offset(mid.x + ux * halfBar, mid.y + uy * halfBar)
+                val isActive = activeHandle == 4 + idx
+                drawLine(
+                    color = Color.White,
+                    start = p1,
+                    end = p2,
+                    strokeWidth = if (isActive) 18f else 14f,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                )
+                drawLine(
+                    color = primaryColor,
+                    start = p1,
+                    end = p2,
+                    strokeWidth = if (isActive) 11f else 8f,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                )
+            }
+        }
+
+        val cornerOffsets = listOf(tl, tr, br, bl)
+        cornerOffsets.forEachIndexed { idx, corner ->
             val isActive = activeHandle == idx
             drawCircle(
                 color = Color.White,
-                radius = if (isActive) 26f else 20f,
+                radius = if (isActive) 22f else 18f,
                 center = corner
             )
             drawCircle(
                 color = primaryColor,
-                radius = if (isActive) 20f else 14f,
+                radius = if (isActive) 16f else 12f,
                 center = corner
             )
+        }
+
+        // Precision magnifier loupe positioned away from finger while dragging a corner or edge
+        val handle = activeHandle
+        if (handle != null) {
+            val activeNorm = normHandles[handle]
+            val loupeCenterX = if (activeNorm.x < 0.5f) {
+                size.width - loupeRadiusPx - loupeMarginPx
+            } else {
+                loupeRadiusPx + loupeMarginPx
+            }
+            val loupeCenterY = loupeRadiusPx + loupeMarginPx
+            val loupeCenter = Offset(loupeCenterX, loupeCenterY)
+
+            val zoom = 2.8f
+            val srcHalfW = (bitmap.width / (2f * zoom)).roundToInt().coerceAtLeast(16)
+            val srcHalfH = (bitmap.height / (2f * zoom)).roundToInt().coerceAtLeast(16)
+            // Keep loupe aspect-correct by picking a square patch in source pixel space
+            val patchRadius = minOf(srcHalfW, srcHalfH)
+            val patchSize = (patchRadius * 2).coerceAtLeast(1)
+            val focusX = activeNorm.x * bitmap.width
+            val focusY = activeNorm.y * bitmap.height
+
+            // Keep focus point dead-center in the loupe even at extreme image edges/corners
+            val windowLeft = focusX - patchRadius
+            val windowTop = focusY - patchRadius
+            val srcLeft = windowLeft.roundToInt().coerceIn(0, bitmap.width)
+            val srcTop = windowTop.roundToInt().coerceIn(0, bitmap.height)
+            val srcRight = (windowLeft + patchSize).roundToInt().coerceIn(srcLeft, bitmap.width)
+            val srcBottom = (windowTop + patchSize).roundToInt().coerceIn(srcTop, bitmap.height)
+            val srcW = srcRight - srcLeft
+            val srcH = srcBottom - srcTop
+
+            val loupeSizePx = loupeRadiusPx * 2f
+            val loupeOriginX = loupeCenter.x - loupeRadiusPx
+            val loupeOriginY = loupeCenter.y - loupeRadiusPx
+
+            val circlePath = Path().apply {
+                addOval(
+                    androidx.compose.ui.geometry.Rect(
+                        left = loupeOriginX,
+                        top = loupeOriginY,
+                        right = loupeCenter.x + loupeRadiusPx,
+                        bottom = loupeCenter.y + loupeRadiusPx
+                    )
+                )
+            }
+            drawCircle(color = Color.Black.copy(alpha = 0.25f), radius = loupeRadiusPx + 6f, center = loupeCenter)
+            clipPath(circlePath) {
+                drawCircle(color = Color(0xFF1A1E26), radius = loupeRadiusPx, center = loupeCenter)
+                if (srcW > 0 && srcH > 0) {
+                    val scale = loupeSizePx / patchSize.toFloat()
+                    val dstLeft = loupeOriginX + (srcLeft - windowLeft) * scale
+                    val dstTop = loupeOriginY + (srcTop - windowTop) * scale
+                    val dstW = (srcW * scale).roundToInt().coerceAtLeast(1)
+                    val dstH = (srcH * scale).roundToInt().coerceAtLeast(1)
+                    drawImage(
+                        image = imageBitmap,
+                        srcOffset = IntOffset(srcLeft, srcTop),
+                        srcSize = IntSize(srcW, srcH),
+                        dstOffset = IntOffset(dstLeft.roundToInt(), dstTop.roundToInt()),
+                        dstSize = IntSize(dstW, dstH)
+                    )
+                }
+                // Crosshair always centered inside loupe so extreme edges/corners are never clipped
+                val markX = loupeCenter.x
+                val markY = loupeCenter.y
+                drawLine(Color.Black.copy(alpha = 0.55f), Offset(markX - 24f, markY), Offset(markX + 24f, markY), strokeWidth = 5f)
+                drawLine(Color.Black.copy(alpha = 0.55f), Offset(markX, markY - 24f), Offset(markX, markY + 24f), strokeWidth = 5f)
+                drawLine(primaryColor, Offset(markX - 22f, markY), Offset(markX + 22f, markY), strokeWidth = 2.5f)
+                drawLine(primaryColor, Offset(markX, markY - 22f), Offset(markX, markY + 22f), strokeWidth = 2.5f)
+                drawCircle(Color.White, radius = 6f, center = Offset(markX, markY))
+                drawCircle(primaryColor, radius = 4f, center = Offset(markX, markY))
+            }
+            drawCircle(color = Color.White, radius = loupeRadiusPx, center = loupeCenter, style = Stroke(width = 6f))
+            drawCircle(color = primaryColor, radius = loupeRadiusPx + 3f, center = loupeCenter, style = Stroke(width = 3f))
         }
     }
 }

@@ -1,11 +1,15 @@
 package com.doxiva.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -17,9 +21,19 @@ import com.doxiva.core.model.ThemeMode
 import com.doxiva.core.ui.theme.DoxivaTheme
 
 class MainActivity : FragmentActivity() {
+
+    private var pendingShareUris by mutableStateOf<List<Uri>>(emptyList())
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        if (savedInstanceState == null) {
+            val shared = IncomingShareHelper.extractSharedUris(intent)
+            if (shared.isNotEmpty()) {
+                pendingShareUris = shared
+            }
+        }
 
         val container = (application as DoxivaApplication).container
 
@@ -52,9 +66,22 @@ class MainActivity : FragmentActivity() {
                 if (isLocked) {
                     LockScreen(pinLockManager = container.pinLockManager)
                 } else {
-                    DoxivaAppShell(container = container)
+                    DoxivaAppShell(
+                        container = container,
+                        incomingShareUris = pendingShareUris,
+                        onIncomingShareHandled = { pendingShareUris = emptyList() }
+                    )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val shared = IncomingShareHelper.extractSharedUris(intent)
+        if (shared.isNotEmpty()) {
+            pendingShareUris = shared
         }
     }
 }

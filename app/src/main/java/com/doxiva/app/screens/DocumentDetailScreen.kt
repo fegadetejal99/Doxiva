@@ -30,7 +30,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -64,7 +63,6 @@ import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -91,7 +89,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.doxiva.core.common.AppResult
-import com.doxiva.core.data.repository.DocumentGroupRepository
 import com.doxiva.core.data.repository.DocumentMetadataRepository
 import com.doxiva.core.data.repository.DocumentPageRepository
 import com.doxiva.core.data.repository.DocumentRepository
@@ -116,7 +113,6 @@ fun DocumentDetailScreen(
     documentRepository: DocumentRepository,
     pageRepository: DocumentPageRepository,
     folderRepository: FolderRepository,
-    groupRepository: DocumentGroupRepository,
     metadataRepository: DocumentMetadataRepository,
     storageAdapter: StorageAdapter,
     managementCoordinator: DocumentManagementCoordinator,
@@ -134,22 +130,17 @@ fun DocumentDetailScreen(
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val folders by folderRepository.observeAll()
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val allGroups by groupRepository.observeAllGroups()
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-    val docGroups by groupRepository.observeGroupsForDocument(documentId)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
     val metadata by metadataRepository.observeMetadata(documentId)
         .collectAsStateWithLifecycle(initialValue = null)
 
     var showRenameDialog by remember { mutableStateOf(false) }
     var showMoveDialog by remember { mutableStateOf(false) }
-    var showGroupsDialog by remember { mutableStateOf(false) }
     var showMetadataDialog by remember { mutableStateOf(false) }
     var showReminderDialog by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
-    var isGridPages by remember { mutableStateOf(false) }
+    var isGridPages by remember { mutableStateOf(true) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -307,12 +298,6 @@ fun DocumentDetailScreen(
                             icon = Icons.Outlined.FolderOpen,
                             label = "Move",
                             onClick = { showMoveDialog = true },
-                            modifier = Modifier.weight(1f)
-                        )
-                        CompactQuickActionButton(
-                            icon = Icons.Outlined.CollectionsBookmark,
-                            label = "Groups",
-                            onClick = { showGroupsDialog = true },
                             modifier = Modifier.weight(1f)
                         )
                         CompactQuickActionButton(
@@ -540,61 +525,6 @@ fun DocumentDetailScreen(
         )
     }
 
-    if (showGroupsDialog && currentDoc != null) {
-        var selectedGroupIds by remember(docGroups) {
-            mutableStateOf(docGroups.map { it.id }.toSet())
-        }
-        AlertDialog(
-            onDismissRequest = { showGroupsDialog = false },
-            title = { Text("Manage Document Groups") },
-            text = {
-                if (allGroups.isEmpty()) {
-                    Text("No groups created yet.")
-                } else {
-                    Column {
-                        allGroups.forEach { group ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        selectedGroupIds = if (group.id in selectedGroupIds) {
-                                            selectedGroupIds - group.id
-                                        } else {
-                                            selectedGroupIds + group.id
-                                        }
-                                    },
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = group.id in selectedGroupIds,
-                                    onCheckedChange = {
-                                        selectedGroupIds = if (group.id in selectedGroupIds) {
-                                            selectedGroupIds - group.id
-                                        } else {
-                                            selectedGroupIds + group.id
-                                        }
-                                    }
-                                )
-                                Text(group.name)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        groupRepository.setGroupsForDocument(currentDoc.id, selectedGroupIds)
-                        showGroupsDialog = false
-                    }
-                }) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showGroupsDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
     if (showMetadataDialog && currentDoc != null) {
         MetadataReviewDialog(
             documentId = currentDoc.id,
@@ -669,10 +599,10 @@ private fun SquarePageGridItem(
         }
     }
     Card(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(8.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(1f)
+            .aspectRatio(0.75f)
             .clickable(onClick = onClick)
     ) {
         Box(
@@ -685,11 +615,25 @@ private fun SquarePageGridItem(
                 Image(
                     bitmap = bitmap!!.asImageBitmap(),
                     contentDescription = "Page $pageNumber",
-                    contentScale = ContentScale.Fit,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
                 CircularProgressIndicator(strokeWidth = 2.dp)
+            }
+            // OKEN-style bottom translucent page badge (01, 02, ...)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .background(androidx.compose.ui.graphics.Color(0x66000000))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = String.format(Locale.US, "%02d", pageNumber),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = androidx.compose.ui.graphics.Color.White
+                )
             }
         }
     }

@@ -2,6 +2,10 @@ package com.doxiva.app.screens
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,22 +21,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,8 +56,11 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -56,6 +69,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,7 +79,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.doxiva.core.common.AppResult
 import com.doxiva.core.data.pdf.DocumentExportService
-import com.doxiva.core.data.repository.DocumentGroupRepository
 import com.doxiva.core.data.repository.DocumentPageRepository
 import com.doxiva.core.data.repository.DocumentRepository
 import com.doxiva.core.data.repository.FolderRepository
@@ -71,8 +86,7 @@ import com.doxiva.core.data.repository.UserPreferencesRepository
 import com.doxiva.core.data.storage.DocumentManagementCoordinator
 import com.doxiva.core.data.storage.DocumentStorageCoordinator
 import com.doxiva.core.model.Document
-import com.doxiva.core.model.DocumentGroup
-import com.doxiva.core.model.DocumentGroupingMode
+import com.doxiva.core.model.Folder
 import com.doxiva.core.model.ViewDensity
 import com.doxiva.core.storage.StorageAdapter
 import com.doxiva.core.ui.theme.DoxivaSpacing
@@ -83,6 +97,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val FolderTint = Color(0xFFE5B342)
+
 enum class DocumentSortOption(val label: String) {
     MODIFIED_DESC("Newest First"),
     NAME_ASC("Title A–Z"),
@@ -90,7 +106,7 @@ enum class DocumentSortOption(val label: String) {
 }
 
 internal fun formatCompactDocMeta(doc: Document): String {
-    val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    val dateFmt = SimpleDateFormat("dd/MM/yy", Locale.US)
     val dateStr = dateFmt.format(Date(doc.documentDate ?: doc.updatedAt))
     val parts = buildList {
         add(dateStr)
@@ -107,37 +123,49 @@ fun DocumentsScreen(
     pageRepository: DocumentPageRepository,
     storageAdapter: StorageAdapter,
     folderRepository: FolderRepository,
-    groupRepository: DocumentGroupRepository,
     preferencesRepository: UserPreferencesRepository,
     managementCoordinator: DocumentManagementCoordinator,
     storageCoordinator: DocumentStorageCoordinator,
     exportService: DocumentExportService,
     onOpenDocumentDetail: (String) -> Unit,
     onOpenPdfTools: (String?) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onImportFiles: (List<Uri>, String?) -> Unit = { _, _ -> }
 ) {
     val scope = rememberCoroutineScope()
     val allDocs by documentRepository.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
     val deletedDocs by documentRepository.observeDeleted().collectAsStateWithLifecycle(initialValue = emptyList())
-    val folders by folderRepository.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
-    val groups by groupRepository.observeAllGroups().collectAsStateWithLifecycle(initialValue = emptyList())
+    val allFolders by folderRepository.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
     val viewDensity by preferencesRepository.viewDensity.collectAsStateWithLifecycle(initialValue = ViewDensity.COMPACT_LIST)
-    val groupingMode by preferencesRepository.groupingMode.collectAsStateWithLifecycle(initialValue = DocumentGroupingMode.NONE)
 
+    var currentFolderId by remember { mutableStateOf<String?>(null) }
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            onImportFiles(uris, currentFolderId)
+        }
+    }
     var showTrash by remember { mutableStateOf(false) }
+    var isSearchActive by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val searchFocusRequester = remember { FocusRequester() }
     var sortOption by remember { mutableStateOf(DocumentSortOption.MODIFIED_DESC) }
     var showHeaderMenu by remember { mutableStateOf(false) }
 
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var renamingFolder by remember { mutableStateOf<Folder?>(null) }
+    var deletingFolder by remember { mutableStateOf<Folder?>(null) }
+
     var renamingDoc by remember { mutableStateOf<Document?>(null) }
     var movingDoc by remember { mutableStateOf<Document?>(null) }
-    var groupingDoc by remember { mutableStateOf<Document?>(null) }
     var exportingDoc by remember { mutableStateOf<Document?>(null) }
     var deletingDoc by remember { mutableStateOf<Document?>(null) }
     var hardDeletingDocId by remember { mutableStateOf<String?>(null) }
     var showEmptyTrashDialog by remember { mutableStateOf(false) }
-    val snackbarHostState = remember { SnackbarHostState() }
 
-    val showErrorIfAny: (AppResult<*>, String?) -> Unit = { res, okMsg ->
+    val snackbarHostState = remember { SnackbarHostState() }
+    val showFeedback: (AppResult<*>, String?) -> Unit = { res, okMsg ->
         scope.launch {
             if (res is AppResult.Error) {
                 snackbarHostState.showSnackbar(res.error.message)
@@ -147,16 +175,75 @@ fun DocumentsScreen(
         }
     }
 
-    val baseList = if (showTrash) deletedDocs else allDocs
-    val displayedDocs = remember(baseList, sortOption) {
+    val folderMap = remember(allFolders) { allFolders.associateBy { it.id } }
+    val breadcrumbs = remember(currentFolderId, folderMap) {
+        val trail = mutableListOf<Folder>()
+        var cursor = currentFolderId
+        val visited = mutableSetOf<String>()
+        while (cursor != null && visited.add(cursor)) {
+            val f = folderMap[cursor] ?: break
+            trail.add(0, f)
+            cursor = f.parentId
+        }
+        trail
+    }
+
+    val trimmedQuery = searchQuery.trim().lowercase()
+
+    val childFolders = remember(allFolders, currentFolderId, showTrash, trimmedQuery) {
+        if (showTrash) emptyList()
+        else allFolders
+            .filter { it.parentId == currentFolderId }
+            .filter { trimmedQuery.isEmpty() || it.name.lowercase().contains(trimmedQuery) }
+            .sortedBy { it.name.lowercase() }
+    }
+
+    val scopedDocs = remember(allDocs, deletedDocs, currentFolderId, showTrash, sortOption, trimmedQuery) {
+        val base = if (showTrash) deletedDocs else allDocs.filter { it.folderId == currentFolderId }
+        val filtered = if (trimmedQuery.isEmpty()) {
+            base
+        } else {
+            base.filter { doc ->
+                doc.title.lowercase().contains(trimmedQuery) ||
+                    doc.category?.lowercase()?.contains(trimmedQuery) == true ||
+                    doc.documentType.lowercase().contains(trimmedQuery) ||
+                    doc.description?.lowercase()?.contains(trimmedQuery) == true
+            }
+        }
         when (sortOption) {
-            DocumentSortOption.MODIFIED_DESC -> baseList.sortedByDescending { it.updatedAt }
-            DocumentSortOption.CREATED_DESC -> baseList.sortedByDescending { it.createdAt }
-            DocumentSortOption.NAME_ASC -> baseList.sortedBy { it.title.lowercase() }
+            DocumentSortOption.MODIFIED_DESC -> filtered.sortedByDescending { it.updatedAt }
+            DocumentSortOption.CREATED_DESC -> filtered.sortedByDescending { it.createdAt }
+            DocumentSortOption.NAME_ASC -> filtered.sortedBy { it.title.lowercase() }
         }
     }
 
-    val folderNameMap = remember(folders) { folders.associate { it.id to it.name } }
+    val folderDocCounts = remember(allFolders, allDocs) {
+        val counts = mutableMapOf<String, Int>()
+        allFolders.forEach { folder ->
+            val ids = mutableSetOf(folder.id)
+            var added = true
+            while (added) {
+                added = false
+                allFolders.forEach { f ->
+                    if (f.parentId in ids && ids.add(f.id)) added = true
+                }
+            }
+            counts[folder.id] = allDocs.count { it.folderId in ids }
+        }
+        counts
+    }
+
+    val headerTitle = when {
+        showTrash -> "Trash"
+        currentFolderId != null -> folderMap[currentFolderId]?.name ?: "Docs"
+        else -> "Docs"
+    }
+
+    LaunchedEffect(isSearchActive) {
+        if (isSearchActive) {
+            searchFocusRequester.requestFocus()
+        }
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -164,30 +251,74 @@ fun DocumentsScreen(
             TopAppBar(
                 windowInsets = WindowInsets(0),
                 title = {
-                    Column {
-                        Text(
-                            text = if (showTrash) "Trash" else "Documents",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    if (isSearchActive) {
+                        TextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Filter docs…") },
+                            singleLine = true,
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(searchFocusRequester)
                         )
-                        Text(
-                            text = "${displayedDocs.size} ${if (displayedDocs.size == 1) "document" else "documents"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    } else {
+                        Column {
+                            Text(
+                                text = headerTitle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val countLabel = if (showTrash) {
+                                "${scopedDocs.size} items"
+                            } else {
+                                val parts = buildList {
+                                    if (childFolders.isNotEmpty()) add("${childFolders.size} folders")
+                                    add("${scopedDocs.size} ${if (scopedDocs.size == 1) "doc" else "docs"}")
+                                }
+                                parts.joinToString(" • ")
+                            }
+                            Text(
+                                text = countLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 },
                 navigationIcon = {
-                    if (showTrash) {
-                        IconButton(onClick = { showTrash = false }) {
+                    when {
+                        isSearchActive -> IconButton(onClick = {
+                            isSearchActive = false
+                            searchQuery = ""
+                        }) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close search")
+                        }
+                        showTrash -> IconButton(onClick = { showTrash = false }) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                        }
+                        currentFolderId != null -> IconButton(onClick = {
+                            currentFolderId = folderMap[currentFolderId]?.parentId
+                        }) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Parent folder")
                         }
                     }
                 },
                 actions = {
-                    if (showTrash) {
+                    if (isSearchActive) {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    } else if (showTrash) {
                         TextButton(
                             enabled = deletedDocs.isNotEmpty(),
                             onClick = { showEmptyTrashDialog = true }
@@ -195,6 +326,29 @@ fun DocumentsScreen(
                             Text("Empty")
                         }
                     } else {
+                        IconButton(onClick = { isSearchActive = true }) {
+                            Icon(Icons.Outlined.Search, contentDescription = "Filter docs")
+                        }
+                        IconButton(onClick = { showCreateFolderDialog = true }) {
+                            Icon(Icons.Outlined.CreateNewFolder, contentDescription = "New folder")
+                        }
+                        IconButton(onClick = {
+                            val next = if (viewDensity == ViewDensity.COMPACT_LIST) {
+                                ViewDensity.GRID_2COL
+                            } else {
+                                ViewDensity.COMPACT_LIST
+                            }
+                            scope.launch { preferencesRepository.setViewDensity(next) }
+                        }) {
+                            Icon(
+                                imageVector = if (viewDensity == ViewDensity.COMPACT_LIST) {
+                                    Icons.Outlined.GridView
+                                } else {
+                                    Icons.AutoMirrored.Outlined.ViewList
+                                },
+                                contentDescription = "Toggle grid/list"
+                            )
+                        }
                         IconButton(onClick = { showHeaderMenu = true }) {
                             Icon(Icons.Outlined.MoreVert, contentDescription = "Options")
                         }
@@ -203,7 +357,22 @@ fun DocumentsScreen(
                             onDismissRequest = { showHeaderMenu = false }
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Compact List") },
+                                text = { Text("Import PDF") },
+                                onClick = {
+                                    showHeaderMenu = false
+                                    importLauncher.launch(arrayOf("application/pdf"))
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Import Images") },
+                                onClick = {
+                                    showHeaderMenu = false
+                                    importLauncher.launch(arrayOf("image/*"))
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("List View") },
                                 trailingIcon = if (viewDensity == ViewDensity.COMPACT_LIST) {
                                     { Icon(Icons.Outlined.Check, contentDescription = null) }
                                 } else null,
@@ -213,7 +382,7 @@ fun DocumentsScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("2-Col Grid") },
+                                text = { Text("Grid View") },
                                 trailingIcon = if (viewDensity == ViewDensity.GRID_2COL) {
                                     { Icon(Icons.Outlined.Check, contentDescription = null) }
                                 } else null,
@@ -222,19 +391,6 @@ fun DocumentsScreen(
                                     scope.launch { preferencesRepository.setViewDensity(ViewDensity.GRID_2COL) }
                                 }
                             )
-                            HorizontalDivider()
-                            DocumentGroupingMode.entries.forEach { mode ->
-                                DropdownMenuItem(
-                                    text = { Text("Group: ${mode.label}") },
-                                    trailingIcon = if (groupingMode == mode) {
-                                        { Icon(Icons.Outlined.Check, contentDescription = null) }
-                                    } else null,
-                                    onClick = {
-                                        showHeaderMenu = false
-                                        scope.launch { preferencesRepository.setGroupingMode(mode) }
-                                    }
-                                )
-                            }
                             HorizontalDivider()
                             listOf(DocumentSortOption.MODIFIED_DESC, DocumentSortOption.NAME_ASC).forEach { opt ->
                                 DropdownMenuItem(
@@ -269,137 +425,228 @@ fun DocumentsScreen(
             )
         }
     ) { innerPadding ->
-        if (displayedDocs.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(DoxivaSpacing.lg),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = if (showTrash) "Trash is empty" else "No documents yet",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            val sections: List<Pair<String?, List<Document>>> = if (!showTrash && groupingMode == DocumentGroupingMode.BY_FOLDER) {
-                displayedDocs.groupBy { it.folderId }
-                    .entries
-                    .sortedBy { (folderId, _) -> folderNameMap[folderId] ?: "Root" }
-                    .map { (folderId, docs) -> (folderNameMap[folderId] ?: "Root") to docs }
-            } else {
-                listOf(null to displayedDocs)
-            }
-
-            // If user selected BY_GROUP, collect group memberships reactively
-            val groupMemberships = if (!showTrash && groupingMode == DocumentGroupingMode.BY_GROUP && groups.isNotEmpty()) {
-                groups.mapNotNull { group ->
-                    val docsInGroup by groupRepository.observeDocumentsInGroup(group.id)
-                        .collectAsStateWithLifecycle(initialValue = emptyList())
-                    val docIds = docsInGroup.map { it.id }.toSet()
-                    val matched = displayedDocs.filter { it.id in docIds }
-                    if (matched.isEmpty()) null else group.name to matched
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (!showTrash && currentFolderId != null) {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = DoxivaSpacing.sm),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item {
+                        TextButton(onClick = { currentFolderId = null }) {
+                            Text("All Docs")
+                        }
+                    }
+                    items(breadcrumbs, key = { it.id }) { crumb ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("/", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(onClick = { currentFolderId = crumb.id }) {
+                                Text(crumb.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
                 }
-            } else emptyList()
+            }
 
-            val effectiveSections = if (!showTrash && groupingMode == DocumentGroupingMode.BY_GROUP) {
-                val groupedIds = groupMemberships.flatMap { (_, docs) -> docs.map { it.id } }.toSet()
-                val ungrouped = displayedDocs.filter { it.id !in groupedIds }
-                buildList {
-                    addAll(groupMemberships)
-                    if (ungrouped.isNotEmpty()) add("Ungrouped" to ungrouped)
-                }.ifEmpty { listOf(null to displayedDocs) }
-            } else sections
-
-            if (viewDensity == ViewDensity.COMPACT_LIST) {
+            if (childFolders.isEmpty() && scopedDocs.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(DoxivaSpacing.lg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = when {
+                            trimmedQuery.isNotEmpty() -> "No matching documents"
+                            showTrash -> "Trash is empty"
+                            else -> "No documents yet"
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else if (viewDensity == ViewDensity.COMPACT_LIST) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
-                        .padding(horizontal = DoxivaSpacing.md, vertical = DoxivaSpacing.sm),
+                        .padding(horizontal = DoxivaSpacing.md, vertical = DoxivaSpacing.xs),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    effectiveSections.forEach { (header, docs) ->
-                        if (header != null) {
-                            item(key = "hdr_$header") {
-                                Text(
-                                    text = header.uppercase(Locale.US),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
-                                )
-                            }
-                        }
-                        items(docs, key = { "${header ?: "flat"}_${it.id}" }) { doc ->
-                            CompactDocumentItem(
-                                doc = doc,
-                                isTrash = showTrash,
-                                onClick = { if (!showTrash) onOpenDocumentDetail(doc.id) },
-                                onOpen = { onOpenDocumentDetail(doc.id) },
-                                onGroup = { groupingDoc = doc },
-                                onMove = { movingDoc = doc },
-                                onRename = { renamingDoc = doc },
-                                onPdfTools = { onOpenPdfTools(doc.id) },
-                                onExport = { exportingDoc = doc },
-                                onCopy = { scope.launch { managementCoordinator.copyDocument(doc.id) } },
-                                onDelete = { deletingDoc = doc },
-                                onRestore = { scope.launch { documentRepository.restore(doc.id) } },
-                                onHardDelete = { hardDeletingDocId = doc.id }
-                            )
-                        }
+                    items(childFolders, key = { "folder_${it.id}" }) { folder ->
+                        FolderItemCard(
+                            folder = folder,
+                            docCount = folderDocCounts[folder.id] ?: 0,
+                            isGridCard = false,
+                            onClick = { currentFolderId = folder.id },
+                            onRename = { renamingFolder = folder },
+                            onDelete = { deletingFolder = folder }
+                        )
+                    }
+                    items(scopedDocs, key = { "doc_${it.id}" }) { doc ->
+                        CompactDocumentItem(
+                            doc = doc,
+                            isTrash = showTrash,
+                            showThumbnail = true,
+                            isGridCard = false,
+                            pageRepository = pageRepository,
+                            storageAdapter = storageAdapter,
+                            onClick = { if (!showTrash) onOpenDocumentDetail(doc.id) },
+                            onOpen = { onOpenDocumentDetail(doc.id) },
+                            onMove = { movingDoc = doc },
+                            onRename = { renamingDoc = doc },
+                            onPdfTools = { onOpenPdfTools(doc.id) },
+                            onExport = { exportingDoc = doc },
+                            onCopy = {
+                                scope.launch {
+                                    showFeedback(managementCoordinator.copyDocument(doc.id), "Duplicated")
+                                }
+                            },
+                            onDelete = { deletingDoc = doc },
+                            onRestore = {
+                                scope.launch {
+                                    showFeedback(documentRepository.restore(doc.id), "Restored")
+                                }
+                            },
+                            onHardDelete = { hardDeletingDocId = doc.id }
+                        )
                     }
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                    columns = GridCells.Fixed(3),
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
-                        .padding(horizontal = DoxivaSpacing.md, vertical = DoxivaSpacing.sm),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 10.dp, vertical = DoxivaSpacing.xs),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    effectiveSections.forEach { (header, docs) ->
-                        if (header != null) {
-                            item(
-                                key = "hdr_$header",
-                                span = { GridItemSpan(2) }
-                            ) {
-                                Text(
-                                    text = header.uppercase(Locale.US),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
-                                )
-                            }
-                        }
-                        gridItems(docs, key = { "${header ?: "flat"}_${it.id}" }) { doc ->
-                            CompactDocumentItem(
-                                doc = doc,
-                                isTrash = showTrash,
-                                showThumbnail = true,
-                                pageRepository = pageRepository,
-                                storageAdapter = storageAdapter,
-                                onClick = { if (!showTrash) onOpenDocumentDetail(doc.id) },
-                                onOpen = { onOpenDocumentDetail(doc.id) },
-                                onGroup = { groupingDoc = doc },
-                                onMove = { movingDoc = doc },
-                                onRename = { renamingDoc = doc },
-                                onPdfTools = { onOpenPdfTools(doc.id) },
-                                onExport = { exportingDoc = doc },
-                                onCopy = { scope.launch { managementCoordinator.copyDocument(doc.id) } },
-                                onDelete = { deletingDoc = doc },
-                                onRestore = { scope.launch { documentRepository.restore(doc.id) } },
-                                onHardDelete = { hardDeletingDocId = doc.id }
-                            )
-                        }
+                    gridItems(childFolders, key = { "folder_${it.id}" }) { folder ->
+                        FolderItemCard(
+                            folder = folder,
+                            docCount = folderDocCounts[folder.id] ?: 0,
+                            isGridCard = true,
+                            onClick = { currentFolderId = folder.id },
+                            onRename = { renamingFolder = folder },
+                            onDelete = { deletingFolder = folder }
+                        )
+                    }
+                    gridItems(scopedDocs, key = { "doc_${it.id}" }) { doc ->
+                        CompactDocumentItem(
+                            doc = doc,
+                            isTrash = showTrash,
+                            showThumbnail = true,
+                            isGridCard = true,
+                            pageRepository = pageRepository,
+                            storageAdapter = storageAdapter,
+                            onClick = { if (!showTrash) onOpenDocumentDetail(doc.id) },
+                            onOpen = { onOpenDocumentDetail(doc.id) },
+                            onMove = { movingDoc = doc },
+                            onRename = { renamingDoc = doc },
+                            onPdfTools = { onOpenPdfTools(doc.id) },
+                            onExport = { exportingDoc = doc },
+                            onCopy = {
+                                scope.launch {
+                                    showFeedback(managementCoordinator.copyDocument(doc.id), "Duplicated")
+                                }
+                            },
+                            onDelete = { deletingDoc = doc },
+                            onRestore = {
+                                scope.launch {
+                                    showFeedback(documentRepository.restore(doc.id), "Restored")
+                                }
+                            },
+                            onHardDelete = { hardDeletingDocId = doc.id }
+                        )
                     }
                 }
             }
         }
+    }
+
+    if (showCreateFolderDialog) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            title = { Text("New Folder") },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Folder name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trimmed = name.trim()
+                    if (trimmed.isNotEmpty()) {
+                        scope.launch {
+                            val now = System.currentTimeMillis()
+                            val res = folderRepository.save(
+                                Folder(name = trimmed, parentId = currentFolderId, createdAt = now, updatedAt = now)
+                            )
+                            showFeedback(res, "Created \"$trimmed\"")
+                        }
+                    }
+                    showCreateFolderDialog = false
+                }) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    renamingFolder?.let { target ->
+        var newName by remember(target.id) { mutableStateOf(target.name) }
+        AlertDialog(
+            onDismissRequest = { renamingFolder = null },
+            title = { Text("Rename Folder") },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text("Folder name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        showFeedback(folderRepository.rename(target.id, newName), "Renamed folder")
+                        renamingFolder = null
+                    }
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingFolder = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    deletingFolder?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingFolder = null },
+            title = { Text("Delete Folder?") },
+            text = { Text("Delete \"${target.name}\"? Documents and subfolders inside will move up to the parent folder.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        showFeedback(managementCoordinator.deleteFolderSafely(target.id), "Folder deleted")
+                        if (currentFolderId == target.id) currentFolderId = target.parentId
+                        deletingFolder = null
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingFolder = null }) { Text("Cancel") }
+            }
+        )
     }
 
     renamingDoc?.let { target ->
@@ -418,8 +665,7 @@ fun DocumentsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
-                        documentRepository.rename(target.id, newTitle)
-                            .also { showErrorIfAny(it, "Renamed") }
+                        showFeedback(documentRepository.rename(target.id, newTitle), "Renamed")
                         renamingDoc = null
                     }
                 }) { Text("Save") }
@@ -438,16 +684,14 @@ fun DocumentsScreen(
                 Column {
                     TextButton(onClick = {
                         scope.launch {
-                            documentRepository.moveToFolder(target.id, null)
-                                .also { showErrorIfAny(it, "Moved to Root") }
+                            showFeedback(documentRepository.moveToFolder(target.id, null), "Moved to Root")
                             movingDoc = null
                         }
                     }) { Text("Root") }
-                    folders.forEach { folder ->
+                    allFolders.forEach { folder ->
                         TextButton(onClick = {
                             scope.launch {
-                                documentRepository.moveToFolder(target.id, folder.id)
-                                    .also { showErrorIfAny(it, "Moved to ${folder.name}") }
+                                showFeedback(documentRepository.moveToFolder(target.id, folder.id), "Moved to ${folder.name}")
                                 movingDoc = null
                             }
                         }) { Text(folder.name) }
@@ -458,15 +702,6 @@ fun DocumentsScreen(
             dismissButton = {
                 TextButton(onClick = { movingDoc = null }) { Text("Cancel") }
             }
-        )
-    }
-
-    groupingDoc?.let { target ->
-        AssignGroupsDialog(
-            documentId = target.id,
-            allGroups = groups,
-            groupRepository = groupRepository,
-            onDismiss = { groupingDoc = null }
         )
     }
 
@@ -488,11 +723,10 @@ fun DocumentsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
-                        documentRepository.softDelete(target.id)
-                            .also { showErrorIfAny(it, "Moved to Trash") }
+                        showFeedback(documentRepository.softDelete(target.id), "Moved to Trash")
                         deletingDoc = null
                     }
-                }) { Text("Delete") }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { deletingDoc = null }) { Text("Cancel") }
@@ -508,11 +742,10 @@ fun DocumentsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
-                        storageCoordinator.permanentlyDeleteDocument(id)
-                            .also { showErrorIfAny(it, "Deleted permanently") }
+                        showFeedback(storageCoordinator.permanentlyDeleteDocument(id), "Deleted permanently")
                         hardDeletingDocId = null
                     }
-                }) { Text("Delete") }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { hardDeletingDocId = null }) { Text("Cancel") }
@@ -533,7 +766,7 @@ fun DocumentsScreen(
                         }
                         showEmptyTrashDialog = false
                     }
-                }) { Text("Empty Trash") }
+                }) { Text("Empty Trash", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { showEmptyTrashDialog = false }) { Text("Cancel") }
@@ -542,21 +775,124 @@ fun DocumentsScreen(
     }
 }
 
-/**
- * Compact metadata-first document item containing strictly 3 elements:
- * title (single line, ellipsis), one concise metadata line (single line, ellipsis),
- * and a trailing overflow icon button.
- */
+@Composable
+private fun FolderItemCard(
+    folder: Folder,
+    docCount: Int,
+    isGridCard: Boolean,
+    onClick: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var showMenu by remember { mutableStateOf(false) }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        if (!isGridCard) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Folder,
+                    contentDescription = folder.name,
+                    tint = FolderTint,
+                    modifier = Modifier.size(44.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = folder.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "$docCount ${if (docCount == 1) "doc" else "docs"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = { showMenu = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.MoreVert, contentDescription = "Folder options")
+                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                        DropdownMenuItem(text = { Text("Rename") }, onClick = { showMenu = false; onRename() })
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                            onClick = { showMenu = false; onDelete() }
+                        )
+                    }
+                }
+            }
+        } else {
+            Column {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(0.75f)
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Folder,
+                        contentDescription = folder.name,
+                        tint = FolderTint,
+                        modifier = Modifier.size(54.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 0.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = folder.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "$docCount",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = { showMenu = true }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Outlined.MoreVert, contentDescription = "Folder options")
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            DropdownMenuItem(text = { Text("Rename") }, onClick = { showMenu = false; onRename() })
+                            DropdownMenuItem(
+                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                onClick = { showMenu = false; onDelete() }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun CompactDocumentItem(
     doc: Document,
     isTrash: Boolean = false,
     showThumbnail: Boolean = false,
+    isGridCard: Boolean = true,
     pageRepository: DocumentPageRepository? = null,
     storageAdapter: StorageAdapter? = null,
     onClick: () -> Unit,
     onOpen: () -> Unit = onClick,
-    onGroup: (() -> Unit)? = null,
     onMove: (() -> Unit)? = null,
     onRename: (() -> Unit)? = null,
     onPdfTools: (() -> Unit)? = null,
@@ -594,15 +930,21 @@ fun CompactDocumentItem(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Column {
-            if (showThumbnail) {
+        if (showThumbnail && !isGridCard) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(0.75f)
+                        .width(58.dp)
+                        .height(76.dp)
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
@@ -618,179 +960,156 @@ fun CompactDocumentItem(
                         Icon(
                             imageVector = Icons.Outlined.Description,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(36.dp)
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.size(26.dp)
                         )
                     }
                 }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = doc.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = formatCompactDocMeta(doc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            IconButton(
-                onClick = { showMenu = true },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(Icons.Outlined.MoreVert, contentDescription = "More")
-                DropdownMenu(
-                    expanded = showMenu,
-                    onDismissRequest = { showMenu = false }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    if (isTrash) {
-                        onRestore?.let { action ->
-                            DropdownMenuItem(
-                                text = { Text("Restore") },
-                                onClick = { showMenu = false; action() }
+                    Text(
+                        text = doc.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = formatCompactDocMeta(doc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                DocumentOverflowMenu(
+                    isTrash = isTrash,
+                    showMenu = showMenu,
+                    onShowMenu = { showMenu = it },
+                    onOpen = onOpen,
+                    onMove = onMove,
+                    onRename = onRename,
+                    onPdfTools = onPdfTools,
+                    onExport = onExport,
+                    onCopy = onCopy,
+                    onDelete = onDelete,
+                    onRestore = onRestore,
+                    onHardDelete = onHardDelete
+                )
+            }
+        } else {
+            Column {
+                if (showThumbnail) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(0.75f)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = thumbBitmap
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = doc.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
-                        }
-                        onHardDelete?.let { action ->
-                            DropdownMenuItem(
-                                text = { Text("Delete Permanently") },
-                                onClick = { showMenu = false; action() }
-                            )
-                        }
-                    } else {
-                        DropdownMenuItem(
-                            text = { Text("Open") },
-                            onClick = { showMenu = false; onOpen() }
-                        )
-                        onGroup?.let { action ->
-                            DropdownMenuItem(
-                                text = { Text("Group") },
-                                onClick = { showMenu = false; action() }
-                            )
-                        }
-                        onMove?.let { action ->
-                            DropdownMenuItem(
-                                text = { Text("Move") },
-                                onClick = { showMenu = false; action() }
-                            )
-                        }
-                        onRename?.let { action ->
-                            DropdownMenuItem(
-                                text = { Text("Rename") },
-                                onClick = { showMenu = false; action() }
-                            )
-                        }
-                        onPdfTools?.let { action ->
-                            DropdownMenuItem(
-                                text = { Text("PDF Tools") },
-                                onClick = { showMenu = false; action() }
-                            )
-                        }
-                        onExport?.let { action ->
-                            DropdownMenuItem(
-                                text = { Text("Export") },
-                                onClick = { showMenu = false; action() }
-                            )
-                        }
-                        onCopy?.let { action ->
-                            DropdownMenuItem(
-                                text = { Text("Duplicate") },
-                                onClick = { showMenu = false; action() }
-                            )
-                        }
-                        onDelete?.let { action ->
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                onClick = { showMenu = false; action() }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Description,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(30.dp)
                             )
                         }
                     }
                 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 0.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = doc.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = formatCompactDocMeta(doc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    DocumentOverflowMenu(
+                        isTrash = isTrash,
+                        showMenu = showMenu,
+                        onShowMenu = { showMenu = it },
+                        onOpen = onOpen,
+                        onMove = onMove,
+                        onRename = onRename,
+                        onPdfTools = onPdfTools,
+                        onExport = onExport,
+                        onCopy = onCopy,
+                        onDelete = onDelete,
+                        onRestore = onRestore,
+                        onHardDelete = onHardDelete
+                    )
+                }
             }
-        }
         }
     }
 }
 
 @Composable
-private fun AssignGroupsDialog(
-    documentId: String,
-    allGroups: List<DocumentGroup>,
-    groupRepository: DocumentGroupRepository,
-    onDismiss: () -> Unit
+private fun DocumentOverflowMenu(
+    isTrash: Boolean,
+    showMenu: Boolean,
+    onShowMenu: (Boolean) -> Unit,
+    onOpen: () -> Unit,
+    onMove: (() -> Unit)?,
+    onRename: (() -> Unit)?,
+    onPdfTools: (() -> Unit)?,
+    onExport: (() -> Unit)?,
+    onCopy: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
+    onRestore: (() -> Unit)?,
+    onHardDelete: (() -> Unit)?
 ) {
-    val scope = rememberCoroutineScope()
-    val assignedGroups by groupRepository.observeGroupsForDocument(documentId)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-    val assignedIds = remember(assignedGroups) { assignedGroups.map { it.id }.toSet() }
-    var newGroupName by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Assign Groups") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                allGroups.forEach { group ->
-                    val checked = group.id in assignedIds
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                scope.launch {
-                                    if (checked) {
-                                        groupRepository.removeDocumentFromGroup(group.id, documentId)
-                                    } else {
-                                        groupRepository.addDocumentToGroup(group.id, documentId)
-                                    }
-                                }
-                            }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(checked = checked, onCheckedChange = null)
-                        Text(text = group.name, style = MaterialTheme.typography.bodyMedium)
-                    }
+    IconButton(onClick = { onShowMenu(true) }, modifier = Modifier.size(28.dp)) {
+        Icon(Icons.Outlined.MoreVert, contentDescription = "More")
+        DropdownMenu(expanded = showMenu, onDismissRequest = { onShowMenu(false) }) {
+            if (isTrash) {
+                onRestore?.let { action ->
+                    DropdownMenuItem(text = { Text("Restore") }, onClick = { onShowMenu(false); action() })
                 }
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = newGroupName,
-                    onValueChange = { newGroupName = it },
-                    label = { Text("New group") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (newGroupName.isNotBlank()) {
-                    TextButton(onClick = {
-                        val trimmed = newGroupName.trim()
-                        scope.launch {
-                            val res = groupRepository.saveGroup(
-                                DocumentGroup(name = trimmed, createdAt = System.currentTimeMillis())
-                            )
-                            if (res is AppResult.Success) {
-                                groupRepository.addDocumentToGroup(res.data.id, documentId)
-                            }
-                            newGroupName = ""
-                        }
-                    }) {
-                        Text("+ Create & Assign")
-                    }
+                onHardDelete?.let { action ->
+                    DropdownMenuItem(text = { Text("Delete Permanently") }, onClick = { onShowMenu(false); action() })
+                }
+            } else {
+                DropdownMenuItem(text = { Text("Open") }, onClick = { onShowMenu(false); onOpen() })
+                onMove?.let { action -> DropdownMenuItem(text = { Text("Move") }, onClick = { onShowMenu(false); action() }) }
+                onRename?.let { action -> DropdownMenuItem(text = { Text("Rename") }, onClick = { onShowMenu(false); action() }) }
+                onPdfTools?.let { action -> DropdownMenuItem(text = { Text("PDF Tools") }, onClick = { onShowMenu(false); action() }) }
+                onExport?.let { action -> DropdownMenuItem(text = { Text("Export") }, onClick = { onShowMenu(false); action() }) }
+                onCopy?.let { action -> DropdownMenuItem(text = { Text("Duplicate") }, onClick = { onShowMenu(false); action() }) }
+                onDelete?.let { action ->
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                        onClick = { onShowMenu(false); action() }
+                    )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Done") }
         }
-    )
+    }
 }

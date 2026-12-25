@@ -68,12 +68,15 @@ object DoxivaRoute {
     const val DOCUMENTS = "documents"
     const val FOLDERS = "folders"
     const val SETTINGS = "settings"
-    const val SCAN = "scan"
+    const val SCAN = "scan?folderId={folderId}"
     const val PDF_TOOLS = "pdf_tools?docId={docId}"
     const val DOCUMENT_DETAIL = "document_detail/{docId}"
     const val GROUPS = "groups"
     const val GROUP_DETAIL = "group_detail/{groupId}"
     const val SEARCH = "search"
+
+    fun scan(folderId: String? = null): String =
+        if (folderId != null) "scan?folderId=${Uri.encode(folderId)}" else "scan"
 
     fun pdfTools(documentId: String? = null): String =
         if (documentId != null) "pdf_tools?docId=$documentId" else "pdf_tools"
@@ -192,7 +195,7 @@ fun DoxivaAppShell(
                             selected = selected,
                             onClick = {
                                 if (destination.route == DoxivaRoute.SCAN) {
-                                    navController.navigate(DoxivaRoute.SCAN)
+                                    navController.navigate(DoxivaRoute.scan(null))
                                 } else {
                                     navigateTopLevel(destination.route)
                                 }
@@ -232,7 +235,7 @@ fun DoxivaAppShell(
                             selected = selected,
                             onClick = {
                                 if (destination.route == DoxivaRoute.SCAN) {
-                                    navController.navigate(DoxivaRoute.SCAN)
+                                    navController.navigate(DoxivaRoute.scan(null))
                                 } else {
                                     navigateTopLevel(destination.route)
                                 }
@@ -305,13 +308,27 @@ fun DoxivaAppShell(
                     onOpenDocument = { docId -> navController.navigate(DoxivaRoute.documentDetail(docId)) }
                 )
             }
-            composable(DoxivaRoute.SCAN) {
+            composable(
+                route = DoxivaRoute.SCAN,
+                arguments = listOf(
+                    navArgument("folderId") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    }
+                )
+            ) { backStackEntry ->
+                val rawFolderId = backStackEntry.arguments?.getString("folderId")
+                val targetFolderId = rawFolderId
+                    ?.takeIf { it.isNotBlank() && it != "{folderId}" }
+                    ?.let { Uri.decode(it) }
                 val sessionManager = remember(container) { container.createScanSessionManager() }
                 ScanScreen(
                     sessionManager = sessionManager,
                     imageReader = container.imageSourceReader,
                     imageProcessor = container.documentImageProcessor,
                     pdfPageImporter = container.pdfPageImporter,
+                    targetFolderId = targetFolderId,
                     onClose = { navController.popBackStack() },
                     onSaved = {
                         navController.popBackStack()
@@ -329,10 +346,12 @@ fun DoxivaAppShell(
                     managementCoordinator = container.documentManagementCoordinator,
                     storageCoordinator = container.documentStorageCoordinator,
                     exportService = container.documentExportService,
+                    searchRepository = container.searchRepository,
                     onOpenDocumentDetail = { docId -> navController.navigate(DoxivaRoute.documentDetail(docId)) },
                     onOpenPdfTools = { docId -> navController.navigate(DoxivaRoute.pdfTools(docId)) },
                     onOpenSettings = { navController.navigate(DoxivaRoute.SETTINGS) },
-                    onImportFiles = { uris, folderId -> handleImportUris(uris, folderId, "Imported") }
+                    onImportFiles = { uris, folderId -> handleImportUris(uris, folderId, "Imported") },
+                    onScanInFolder = { folderId -> navController.navigate(DoxivaRoute.scan(folderId)) }
                 )
             }
             composable(

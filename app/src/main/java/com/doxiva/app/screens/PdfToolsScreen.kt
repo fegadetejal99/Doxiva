@@ -279,7 +279,20 @@ fun PdfToolsScreen(
         topBar = {
             TopAppBar(
                 windowInsets = WindowInsets(0),
-                title = { Text("PDF Studio") },
+                title = {
+                    Column {
+                        Text("PDF Studio", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        if (pageCount > 0 && currentPdfBytes != null) {
+                            val kb = (currentPdfBytes!!.size / 1024).coerceAtLeast(1)
+                            Text(
+                                text = "${pageCount}p • $kb KB",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
@@ -417,15 +430,14 @@ fun PdfToolsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(DoxivaSpacing.md)
+                .padding(horizontal = DoxivaSpacing.md, vertical = DoxivaSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (isWorking) {
                 LinearProgressIndicator(
                     progress = { progress.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
             }
 
             errorMessage?.let { msg ->
@@ -437,32 +449,32 @@ fun PdfToolsScreen(
                     Text(
                         text = msg,
                         color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(DoxivaSpacing.sm)
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
-                Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
             }
 
             statusMessage?.let { msg ->
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = msg,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(DoxivaSpacing.sm)
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
-                Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
             }
 
-            // PDF Preview Card with live draggable signature overlay
+            // Full-height PDF Preview Card with live draggable signature overlay
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(390.dp)
+                    .weight(1f)
                     .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
                     .onSizeChanged { previewBoxSize = it },
                 contentAlignment = Alignment.Center
@@ -514,6 +526,46 @@ fun PdfToolsScreen(
                             )
                         }
                     }
+
+                    if (pageCount > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                            tonalElevation = 2.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 10.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    enabled = currentPageIndex > 0,
+                                    onClick = { currentPageIndex-- },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.ArrowBack,
+                                        contentDescription = "Previous page",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "${currentPageIndex + 1} / $pageCount",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                IconButton(
+                                    enabled = currentPageIndex < pageCount - 1,
+                                    onClick = { currentPageIndex++ },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.ArrowForward,
+                                        contentDescription = "Next page",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
@@ -523,14 +575,17 @@ fun PdfToolsScreen(
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-                        Text("Open or generate a PDF to preview")
+                        Text(
+                            "Open or generate a PDF to preview",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
 
             // Inline signature placement controls when a signature is pending on this page
             if (pendingSignatureBytes != null && pendingSignaturePageIndex == currentPageIndex) {
-                Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -597,32 +652,7 @@ fun PdfToolsScreen(
                 }
             }
 
-            if (pageCount > 0) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        enabled = currentPageIndex > 0,
-                        onClick = { currentPageIndex-- }
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Previous page")
-                    }
-                    Text("Page ${currentPageIndex + 1} of $pageCount")
-                    IconButton(
-                        enabled = currentPageIndex < pageCount - 1,
-                        onClick = { currentPageIndex++ }
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "Next page")
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
-
             if (showPageOptions) {
-                Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.xs),
                     verticalArrangement = Arrangement.spacedBy(DoxivaSpacing.xs)
@@ -644,66 +674,53 @@ fun PdfToolsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
-
-            // Compact primary action strip
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // Clean uniform 5-tool strip
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedButton(
-                    enabled = currentPdfBytes != null && !isWorking,
-                    onClick = { showSignatureDialog = true },
-                    modifier = Modifier.weight(1f)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Sign", maxLines = 1, softWrap = false)
-                }
-                OutlinedButton(
-                    enabled = currentPdfBytes != null && !isWorking,
-                    onClick = { showAnnotateDialog = true },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Note", maxLines = 1, softWrap = false)
-                }
-                OutlinedButton(
-                    enabled = currentPdfBytes != null && !isWorking,
-                    onClick = {
-                        val bytes = currentPdfBytes ?: return@OutlinedButton
-                        scope.launch {
-                            isWorking = true
-                            val res = pdfService.compressPdf(bytes, selectedQuality) { p -> progress = p }
-                            if (res is AppResult.Success) {
-                                currentPdfBytes = res.data
-                                statusMessage = "Compressed (${res.data.size / 1024} KB)"
-                            } else if (res is AppResult.Error) {
-                                errorMessage = res.error.message
-                            }
-                            isWorking = false
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Shrink", maxLines = 1, softWrap = false)
+                    ReviewActionItem(
+                        icon = Icons.Outlined.Draw,
+                        label = "Sign",
+                        onClick = { if (currentPdfBytes != null && !isWorking) showSignatureDialog = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReviewActionItem(
+                        icon = Icons.Outlined.EditNote,
+                        label = "Note",
+                        onClick = { if (currentPdfBytes != null && !isWorking) showAnnotateDialog = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReviewActionItem(
+                        icon = Icons.Outlined.ContentCut,
+                        label = "Split",
+                        onClick = { if (currentPdfBytes != null && !isWorking) showSplitDialog = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReviewActionItem(
+                        icon = Icons.Outlined.Lock,
+                        label = "Lock",
+                        onClick = { if (currentPdfBytes != null && !isWorking) showPasswordDialog = true },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(DoxivaSpacing.md))
-
-            OutlinedTextField(
-                value = outputFileName,
-                onValueChange = { outputFileName = it },
-                label = { Text("Export filename") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
-
+            // Bottom Save & Export buttons (filename always derived from saved document name)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
                     enabled = currentPdfBytes != null && !isWorking,
+                    shape = RoundedCornerShape(12.dp),
                     onClick = {
                         val bytes = currentPdfBytes ?: return@OutlinedButton
                         val docKey = documentId ?: "exports"
@@ -714,28 +731,29 @@ fun PdfToolsScreen(
                                 storageAdapter.save(ref, it, overwrite = true)
                             }
                             if (saved is AppResult.Success) {
-                                statusMessage = "Saved locally to $ref"
+                                statusMessage = "Saved PDF"
                             } else if (saved is AppResult.Error) {
                                 errorMessage = saved.error.message
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).height(48.dp)
                 ) {
-                    Icon(Icons.Outlined.Save, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Save Local")
+                    Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save PDF", maxLines = 1, softWrap = false)
                 }
 
                 Button(
                     enabled = currentPdfBytes != null && !isWorking,
+                    shape = RoundedCornerShape(12.dp),
                     onClick = {
                         val safeName = outputFileName.trim().ifEmpty { "document.pdf" }
                         exportSafLauncher.launch(safeName)
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).height(48.dp)
                 ) {
-                    Text("Export As...")
+                    Text("Export As…", maxLines = 1, softWrap = false)
                 }
             }
         }

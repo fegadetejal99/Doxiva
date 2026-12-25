@@ -8,6 +8,7 @@ import com.doxiva.core.common.DefaultDispatcherProvider
 import com.doxiva.core.common.DispatcherProvider
 import com.doxiva.core.data.repository.DocumentPageRepository
 import com.doxiva.core.data.service.PdfService
+import com.doxiva.core.model.DocumentPdfExportPreset
 import com.doxiva.core.model.ExportRequest
 import com.doxiva.core.model.ExportScope
 import com.doxiva.core.model.PdfCreationOptions
@@ -87,9 +88,22 @@ class DocumentExportService(
         refs: List<String>
     ): AppResult<ExportPayload> {
         val imageBytesList = mutableListOf<ByteArray>()
+        val isCompressed = request.pdfPreset == DocumentPdfExportPreset.COMPRESSED
+        val level = request.compressionPercent.coerceIn(10, 90)
+        // Map compression % inversely to JPEG quality & max dimension
+        val targetQuality = (92 - (level * 0.72f)).toInt().coerceIn(22, 86)
+        val targetMaxDim = (2200 - (level * 13)).coerceIn(960, 2100)
+
         for ((idx, ref) in refs.withIndex()) {
             when (val readRes = storageAdapter.read(ref)) {
-                is AppResult.Success -> imageBytesList.add(readRes.data)
+                is AppResult.Success -> {
+                    val pageBytes = if (isCompressed) {
+                        compressImageForPdf(readRes.data, targetQuality, targetMaxDim) ?: readRes.data
+                    } else {
+                        readRes.data
+                    }
+                    imageBytesList.add(pageBytes)
+                }
                 is AppResult.Error -> return AppResult.Error(
                     AppError.NotFound("Page ${idx + 1} file is missing or unreadable")
                 )
@@ -108,6 +122,45 @@ class DocumentExportService(
         return when (pdfRes) {
             is AppResult.Success -> AppResult.Success(ExportPayload(pdfRes.data, request.fileName, request.mimeType))
             is AppResult.Error -> pdfRes
+        }
+    }
+
+    private fun compressImageForPdf(
+        input: ByteArray,
+        quality: Int,
+        maxDim: Int
+    ): ByteArray? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(input, 0, input.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxDim * 2) {
+            sample *= 2
+        }
+        val decoded = BitmapFactory.decodeByteArray(
+            input,
+            0,
+            input.size,
+            BitmapFactory.Options().apply { inSampleSize = sample }
+        ) ?: return null
+        val largest = maxOf(decoded.width, decoded.height)
+        val scaled = if (largest > maxDim) {
+            val scale = maxDim.toFloat() / largest.toFloat()
+            val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+        return try {
+            ByteArrayOutputStream().use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                out.toByteArray()
+            }
+        } finally {
+            scaled.recycle()
         }
     }
 

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
@@ -179,12 +180,32 @@ fun DocumentDetailScreen(
             TopAppBar(
                 windowInsets = WindowInsets(0),
                 title = {
-                    Column {
-                        Text(
-                            text = currentDoc?.title ?: "Document",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Column(
+                        modifier = if (currentDoc != null) {
+                            Modifier.clickable { showRenameDialog = true }
+                        } else {
+                            Modifier
+                        }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = currentDoc?.title ?: "Document",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (currentDoc != null) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = "Rename document",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                         currentDoc?.let { doc ->
                             val subtitle = buildList {
                                 add("${doc.pageCount}p")
@@ -520,33 +541,18 @@ fun DocumentDetailScreen(
     }
 
     if (showMoveDialog && currentDoc != null) {
-        AlertDialog(
-            onDismissRequest = { showMoveDialog = false },
-            title = { Text("Move to Folder") },
-            text = {
-                Column {
-                    TextButton(onClick = {
-                        scope.launch {
-                            documentRepository.moveToFolder(currentDoc.id, null)
-                            document = currentDoc.copy(folderId = null)
-                            showMoveDialog = false
-                        }
-                    }) { Text("Root (No Folder)") }
-                    folders.forEach { folder ->
-                        TextButton(onClick = {
-                            scope.launch {
-                                documentRepository.moveToFolder(currentDoc.id, folder.id)
-                                document = currentDoc.copy(folderId = folder.id)
-                                showMoveDialog = false
-                            }
-                        }) { Text(folder.name) }
-                    }
+        MoveToFolderSheet(
+            documentTitle = currentDoc.title,
+            currentFolderId = currentDoc.folderId,
+            folders = folders,
+            onSelectFolder = { destinationId ->
+                scope.launch {
+                    documentRepository.moveToFolder(currentDoc.id, destinationId)
+                    document = currentDoc.copy(folderId = destinationId)
+                    showMoveDialog = false
                 }
             },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showMoveDialog = false }) { Text("Cancel") }
-            }
+            onDismiss = { showMoveDialog = false }
         )
     }
 

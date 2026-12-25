@@ -32,14 +32,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -83,6 +89,7 @@ import com.doxiva.core.data.repository.DocumentPageRepository
 import com.doxiva.core.data.repository.DocumentRepository
 import com.doxiva.core.data.repository.FolderRepository
 import com.doxiva.core.data.repository.UserPreferencesRepository
+import com.doxiva.core.data.search.SearchRepository
 import com.doxiva.core.data.storage.DocumentManagementCoordinator
 import com.doxiva.core.data.storage.DocumentStorageCoordinator
 import com.doxiva.core.model.Document
@@ -127,10 +134,12 @@ fun DocumentsScreen(
     managementCoordinator: DocumentManagementCoordinator,
     storageCoordinator: DocumentStorageCoordinator,
     exportService: DocumentExportService,
+    searchRepository: SearchRepository,
     onOpenDocumentDetail: (String) -> Unit,
     onOpenPdfTools: (String?) -> Unit,
     onOpenSettings: () -> Unit,
-    onImportFiles: (List<Uri>, String?) -> Unit = { _, _ -> }
+    onImportFiles: (List<Uri>, String?) -> Unit = { _, _ -> },
+    onScanInFolder: (String) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val allDocs by documentRepository.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -189,6 +198,17 @@ fun DocumentsScreen(
     }
 
     val trimmedQuery = searchQuery.trim().lowercase()
+    var metadataMatchIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(trimmedQuery, allDocs) {
+        metadataMatchIds = if (trimmedQuery.isEmpty()) {
+            emptySet()
+        } else {
+            when (val res = searchRepository.searchMetadataOnly(trimmedQuery)) {
+                is AppResult.Success -> res.data.map { it.document.id }.toSet()
+                is AppResult.Error -> emptySet()
+            }
+        }
+    }
 
     val childFolders = remember(allFolders, currentFolderId, showTrash, trimmedQuery) {
         if (showTrash) emptyList()
@@ -198,7 +218,7 @@ fun DocumentsScreen(
             .sortedBy { it.name.lowercase() }
     }
 
-    val scopedDocs = remember(allDocs, deletedDocs, currentFolderId, showTrash, sortOption, trimmedQuery) {
+    val scopedDocs = remember(allDocs, deletedDocs, currentFolderId, showTrash, sortOption, trimmedQuery, metadataMatchIds) {
         val base = if (showTrash) deletedDocs else allDocs.filter { it.folderId == currentFolderId }
         val filtered = if (trimmedQuery.isEmpty()) {
             base
@@ -207,7 +227,9 @@ fun DocumentsScreen(
                 doc.title.lowercase().contains(trimmedQuery) ||
                     doc.category?.lowercase()?.contains(trimmedQuery) == true ||
                     doc.documentType.lowercase().contains(trimmedQuery) ||
-                    doc.description?.lowercase()?.contains(trimmedQuery) == true
+                    doc.description?.lowercase()?.contains(trimmedQuery) == true ||
+                    doc.tags.any { it.lowercase().contains(trimmedQuery) } ||
+                    doc.id in metadataMatchIds
             }
         }
         when (sortOption) {
@@ -235,8 +257,8 @@ fun DocumentsScreen(
 
     val headerTitle = when {
         showTrash -> "Trash"
-        currentFolderId != null -> folderMap[currentFolderId]?.name ?: "Docs"
-        else -> "Docs"
+        currentFolderId != null -> folderMap[currentFolderId]?.name ?: "Doxiva"
+        else -> "Doxiva"
     }
 
     LaunchedEffect(isSearchActive) {
@@ -329,6 +351,11 @@ fun DocumentsScreen(
                         IconButton(onClick = { isSearchActive = true }) {
                             Icon(Icons.Outlined.Search, contentDescription = "Filter docs")
                         }
+                        if (currentFolderId != null) {
+                            IconButton(onClick = { onScanInFolder(currentFolderId!!) }) {
+                                Icon(Icons.Outlined.AddAPhoto, contentDescription = "Scan into folder")
+                            }
+                        }
                         IconButton(onClick = { showCreateFolderDialog = true }) {
                             Icon(Icons.Outlined.CreateNewFolder, contentDescription = "New folder")
                         }
@@ -358,6 +385,7 @@ fun DocumentsScreen(
                         ) {
                             DropdownMenuItem(
                                 text = { Text("Import PDF") },
+                                leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, contentDescription = null) },
                                 onClick = {
                                     showHeaderMenu = false
                                     importLauncher.launch(arrayOf("application/pdf"))
@@ -365,48 +393,32 @@ fun DocumentsScreen(
                             )
                             DropdownMenuItem(
                                 text = { Text("Import Images") },
+                                leadingIcon = { Icon(Icons.Outlined.PhotoLibrary, contentDescription = null) },
                                 onClick = {
                                     showHeaderMenu = false
                                     importLauncher.launch(arrayOf("image/*"))
                                 }
                             )
                             HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text("List View") },
-                                trailingIcon = if (viewDensity == ViewDensity.COMPACT_LIST) {
-                                    { Icon(Icons.Outlined.Check, contentDescription = null) }
-                                } else null,
-                                onClick = {
-                                    showHeaderMenu = false
-                                    scope.launch { preferencesRepository.setViewDensity(ViewDensity.COMPACT_LIST) }
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Grid View") },
-                                trailingIcon = if (viewDensity == ViewDensity.GRID_2COL) {
-                                    { Icon(Icons.Outlined.Check, contentDescription = null) }
-                                } else null,
-                                onClick = {
-                                    showHeaderMenu = false
-                                    scope.launch { preferencesRepository.setViewDensity(ViewDensity.GRID_2COL) }
-                                }
-                            )
-                            HorizontalDivider()
-                            listOf(DocumentSortOption.MODIFIED_DESC, DocumentSortOption.NAME_ASC).forEach { opt ->
-                                DropdownMenuItem(
-                                    text = { Text("Sort: ${opt.label}") },
-                                    trailingIcon = if (sortOption == opt) {
-                                        { Icon(Icons.Outlined.Check, contentDescription = null) }
-                                    } else null,
-                                    onClick = {
-                                        showHeaderMenu = false
-                                        sortOption = opt
-                                    }
-                                )
+                            val nextSort = if (sortOption == DocumentSortOption.MODIFIED_DESC) {
+                                DocumentSortOption.NAME_ASC
+                            } else {
+                                DocumentSortOption.MODIFIED_DESC
                             }
+                            DropdownMenuItem(
+                                text = { Text("Sort: ${sortOption.label}") },
+                                leadingIcon = { Icon(Icons.Outlined.Sort, contentDescription = null) },
+                                onClick = {
+                                    showHeaderMenu = false
+                                    sortOption = nextSort
+                                }
+                            )
                             HorizontalDivider()
                             DropdownMenuItem(
-                                text = { Text("Trash (${deletedDocs.size})") },
+                                text = {
+                                    Text(if (deletedDocs.isNotEmpty()) "Trash (${deletedDocs.size})" else "Trash")
+                                },
+                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
                                 onClick = {
                                     showHeaderMenu = false
                                     showTrash = true
@@ -414,6 +426,7 @@ fun DocumentsScreen(
                             )
                             DropdownMenuItem(
                                 text = { Text("Settings") },
+                                leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
                                 onClick = {
                                     showHeaderMenu = false
                                     onOpenSettings()
@@ -677,31 +690,22 @@ fun DocumentsScreen(
     }
 
     movingDoc?.let { target ->
-        AlertDialog(
-            onDismissRequest = { movingDoc = null },
-            title = { Text("Move to Folder") },
-            text = {
-                Column {
-                    TextButton(onClick = {
-                        scope.launch {
-                            showFeedback(documentRepository.moveToFolder(target.id, null), "Moved to Root")
-                            movingDoc = null
-                        }
-                    }) { Text("Root") }
-                    allFolders.forEach { folder ->
-                        TextButton(onClick = {
-                            scope.launch {
-                                showFeedback(documentRepository.moveToFolder(target.id, folder.id), "Moved to ${folder.name}")
-                                movingDoc = null
-                            }
-                        }) { Text(folder.name) }
+        MoveToFolderSheet(
+            documentTitle = target.title,
+            currentFolderId = target.folderId,
+            folders = allFolders,
+            onSelectFolder = { destinationId ->
+                scope.launch {
+                    val msg = if (destinationId == null) {
+                        "Removed from folder"
+                    } else {
+                        "Moved to ${folderMap[destinationId]?.name ?: "folder"}"
                     }
+                    showFeedback(documentRepository.moveToFolder(target.id, destinationId), msg)
+                    movingDoc = null
                 }
             },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { movingDoc = null }) { Text("Cancel") }
-            }
+            onDismiss = { movingDoc = null }
         )
     }
 

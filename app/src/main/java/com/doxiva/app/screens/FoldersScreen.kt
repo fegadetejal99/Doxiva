@@ -129,7 +129,7 @@ fun FoldersScreen(
             ) {
                 item {
                     TextButton(onClick = { currentFolderId = null }) {
-                        Text("Root")
+                        Text("All Docs")
                     }
                 }
                 items(breadcrumbs, key = { it.id }) { crumb ->
@@ -331,33 +331,18 @@ fun FoldersScreen(
     }
 
     movingFolder?.let { target ->
-        AlertDialog(
-            onDismissRequest = { movingFolder = null },
-            title = { Text("Move \"${target.name}\" to") },
-            text = {
-                Column {
-                    TextButton(onClick = {
-                        scope.launch {
-                            val res = folderRepository.moveFolder(target.id, null)
-                            if (res is AppResult.Error) errorMessage = res.error.message
-                            movingFolder = null
-                        }
-                    }) { Text("Root") }
-                    allFolders.filter { it.id != target.id }.forEach { candidate ->
-                        TextButton(onClick = {
-                            scope.launch {
-                                val res = folderRepository.moveFolder(target.id, candidate.id)
-                                if (res is AppResult.Error) errorMessage = res.error.message
-                                movingFolder = null
-                            }
-                        }) { Text(candidate.name) }
-                    }
+        MoveToFolderSheet(
+            documentTitle = target.name,
+            currentFolderId = target.parentId,
+            folders = allFolders.filter { it.id != target.id },
+            onSelectFolder = { destinationId ->
+                scope.launch {
+                    val res = folderRepository.moveFolder(target.id, destinationId)
+                    if (res is AppResult.Error) errorMessage = res.error.message
+                    movingFolder = null
                 }
             },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { movingFolder = null }) { Text("Cancel") }
-            }
+            onDismiss = { movingFolder = null }
         )
     }
 

@@ -676,27 +676,60 @@ private fun QuadCropOverlay(
                         val dx = dragAmount.x / rect.width
                         val dy = dragAmount.y / rect.height
                         val q = localQuad
+                        val minGap = 0.05f
                         localQuad = when (handle) {
-                            0 -> q.copy(topLeft = NormalizedPoint(q.topLeft.x + dx, q.topLeft.y + dy).clamped())
-                            1 -> q.copy(topRight = NormalizedPoint(q.topRight.x + dx, q.topRight.y + dy).clamped())
-                            2 -> q.copy(bottomRight = NormalizedPoint(q.bottomRight.x + dx, q.bottomRight.y + dy).clamped())
-                            3 -> q.copy(bottomLeft = NormalizedPoint(q.bottomLeft.x + dx, q.bottomLeft.y + dy).clamped())
-                            4 -> q.copy( // Top edge
-                                topLeft = NormalizedPoint(q.topLeft.x, q.topLeft.y + dy).clamped(),
-                                topRight = NormalizedPoint(q.topRight.x, q.topRight.y + dy).clamped()
+                            0 -> q.copy(
+                                topLeft = NormalizedPoint(
+                                    x = (q.topLeft.x + dx).coerceIn(0f, (minOf(q.topRight.x, q.bottomRight.x) - minGap).coerceAtLeast(0f)),
+                                    y = (q.topLeft.y + dy).coerceIn(0f, (minOf(q.bottomLeft.y, q.bottomRight.y) - minGap).coerceAtLeast(0f))
+                                )
                             )
-                            5 -> q.copy( // Right edge
-                                topRight = NormalizedPoint(q.topRight.x + dx, q.topRight.y).clamped(),
-                                bottomRight = NormalizedPoint(q.bottomRight.x + dx, q.bottomRight.y).clamped()
+                            1 -> q.copy(
+                                topRight = NormalizedPoint(
+                                    x = (q.topRight.x + dx).coerceIn((maxOf(q.topLeft.x, q.bottomLeft.x) + minGap).coerceAtMost(1f), 1f),
+                                    y = (q.topRight.y + dy).coerceIn(0f, (minOf(q.bottomRight.y, q.bottomLeft.y) - minGap).coerceAtLeast(0f))
+                                )
                             )
-                            6 -> q.copy( // Bottom edge
-                                bottomLeft = NormalizedPoint(q.bottomLeft.x, q.bottomLeft.y + dy).clamped(),
-                                bottomRight = NormalizedPoint(q.bottomRight.x, q.bottomRight.y + dy).clamped()
+                            2 -> q.copy(
+                                bottomRight = NormalizedPoint(
+                                    x = (q.bottomRight.x + dx).coerceIn((maxOf(q.bottomLeft.x, q.topLeft.x) + minGap).coerceAtMost(1f), 1f),
+                                    y = (q.bottomRight.y + dy).coerceIn((maxOf(q.topRight.y, q.topLeft.y) + minGap).coerceAtMost(1f), 1f)
+                                )
                             )
-                            else -> q.copy( // Left edge
-                                topLeft = NormalizedPoint(q.topLeft.x + dx, q.topLeft.y).clamped(),
-                                bottomLeft = NormalizedPoint(q.bottomLeft.x + dx, q.bottomLeft.y).clamped()
+                            3 -> q.copy(
+                                bottomLeft = NormalizedPoint(
+                                    x = (q.bottomLeft.x + dx).coerceIn(0f, (minOf(q.bottomRight.x, q.topRight.x) - minGap).coerceAtLeast(0f)),
+                                    y = (q.bottomLeft.y + dy).coerceIn((maxOf(q.topLeft.y, q.topRight.y) + minGap).coerceAtMost(1f), 1f)
+                                )
                             )
+                            4 -> { // Top edge
+                                val maxY = (minOf(q.bottomLeft.y, q.bottomRight.y) - minGap).coerceAtLeast(0f)
+                                q.copy(
+                                    topLeft = NormalizedPoint(q.topLeft.x, (q.topLeft.y + dy).coerceIn(0f, maxY)),
+                                    topRight = NormalizedPoint(q.topRight.x, (q.topRight.y + dy).coerceIn(0f, maxY))
+                                )
+                            }
+                            5 -> { // Right edge
+                                val minX = (maxOf(q.topLeft.x, q.bottomLeft.x) + minGap).coerceAtMost(1f)
+                                q.copy(
+                                    topRight = NormalizedPoint((q.topRight.x + dx).coerceIn(minX, 1f), q.topRight.y),
+                                    bottomRight = NormalizedPoint((q.bottomRight.x + dx).coerceIn(minX, 1f), q.bottomRight.y)
+                                )
+                            }
+                            6 -> { // Bottom edge
+                                val minY = (maxOf(q.topLeft.y, q.topRight.y) + minGap).coerceAtMost(1f)
+                                q.copy(
+                                    bottomLeft = NormalizedPoint(q.bottomLeft.x, (q.bottomLeft.y + dy).coerceIn(minY, 1f)),
+                                    bottomRight = NormalizedPoint(q.bottomRight.x, (q.bottomRight.y + dy).coerceIn(minY, 1f))
+                                )
+                            }
+                            else -> { // Left edge
+                                val maxX = (minOf(q.topRight.x, q.bottomRight.x) - minGap).coerceAtLeast(0f)
+                                q.copy(
+                                    topLeft = NormalizedPoint((q.topLeft.x + dx).coerceIn(0f, maxX), q.topLeft.y),
+                                    bottomLeft = NormalizedPoint((q.bottomLeft.x + dx).coerceIn(0f, maxX), q.bottomLeft.y)
+                                )
+                            }
                         }
                     }
                 )

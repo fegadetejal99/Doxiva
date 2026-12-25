@@ -705,6 +705,22 @@ fun DocumentsScreen(
                     movingDoc = null
                 }
             },
+            onCreateAndMove = { folderName ->
+                scope.launch {
+                    val now = System.currentTimeMillis()
+                    val folder = Folder(name = folderName, parentId = currentFolderId, createdAt = now, updatedAt = now)
+                    when (val created = folderRepository.save(folder)) {
+                        is AppResult.Success -> {
+                            showFeedback(
+                                documentRepository.moveToFolder(target.id, created.data.id),
+                                "Moved to ${created.data.name}"
+                            )
+                        }
+                        is AppResult.Error -> showFeedback(created, null)
+                    }
+                    movingDoc = null
+                }
+            },
             onDismiss = { movingDoc = null }
         )
     }

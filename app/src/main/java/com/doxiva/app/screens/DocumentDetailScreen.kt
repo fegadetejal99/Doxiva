@@ -105,6 +105,7 @@ import com.doxiva.core.data.storage.DocumentManagementCoordinator
 import com.doxiva.core.data.storage.DocumentStorageCoordinator
 import com.doxiva.core.model.Document
 import com.doxiva.core.model.DocumentPage
+import com.doxiva.core.model.Folder
 import com.doxiva.core.model.ImageProcessingSettings
 import com.doxiva.core.storage.StorageAdapter
 import com.doxiva.core.ui.theme.DoxivaSpacing
@@ -549,6 +550,17 @@ fun DocumentDetailScreen(
                 scope.launch {
                     documentRepository.moveToFolder(currentDoc.id, destinationId)
                     document = currentDoc.copy(folderId = destinationId)
+                    showMoveDialog = false
+                }
+            },
+            onCreateAndMove = { folderName ->
+                scope.launch {
+                    val now = System.currentTimeMillis()
+                    val created = folderRepository.save(Folder(name = folderName, parentId = null, createdAt = now, updatedAt = now))
+                    if (created is AppResult.Success) {
+                        documentRepository.moveToFolder(currentDoc.id, created.data.id)
+                        document = currentDoc.copy(folderId = created.data.id)
+                    }
                     showMoveDialog = false
                 }
             },

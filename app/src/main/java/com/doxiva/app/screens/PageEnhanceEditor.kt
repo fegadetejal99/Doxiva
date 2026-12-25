@@ -11,6 +11,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +25,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -101,7 +110,9 @@ fun PageEnhanceEditor(
     onApplyToPage: (ImageProcessingSettings) -> Unit,
     onApplyToAll: (ImageProcessingSettings) -> Unit,
     onDismiss: () -> Unit,
-    initialCropMode: Boolean = true
+    initialCropMode: Boolean = true,
+    titleSuffix: String? = null,
+    applyButtonLabel: String = "Apply"
 ) {
     var settings by remember(page.id) { mutableStateOf(page.processingSettings) }
     val undoStack = remember(page.id) { mutableStateListOf<ImageProcessingSettings>() }
@@ -109,7 +120,9 @@ fun PageEnhanceEditor(
 
     var isEditingCrop by remember(page.id) { mutableStateOf(initialCropMode) }
     var hasEditedCrop by remember(page.id) { mutableStateOf(false) }
-    var compareOriginal by remember { mutableStateOf(false) }
+    var splitCompare by remember { mutableStateOf(false) }
+    var splitFraction by remember { mutableFloatStateOf(0.5f) }
+    var isPeekingOriginal by remember { mutableStateOf(false) }
     var showAdjustments by remember { mutableStateOf(false) }
     var isProcessingPreview by remember { mutableStateOf(false) }
 
@@ -135,45 +148,85 @@ fun PageEnhanceEditor(
         value = if (result is AppResult.Success) result.data.bytes else null
     }
 
-    val previewBitmap by produceState<Bitmap?>(
+    val normRotation = ((settings.rotationDegrees % 360) + 360) % 360
+
+    // Cached uncropped original preview (reused instantly for Crop mode).
+    val rawPreviewBitmap by produceState<Bitmap?>(
+        initialValue = null,
+        originalBytes,
+        normRotation
+    ) {
+        val bytes = originalBytes ?: return@produceState
+        value = withContext(Dispatchers.Default) {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            if (decoded != null && normRotation != 0) {
+                val m = Matrix().apply { postRotate(normRotation.toFloat()) }
+                val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+                if (rotated !== decoded) decoded.recycle()
+                rotated
+            } else {
+                decoded
+            }
+        }
+    }
+
+    // Cached enhanced preview (never recomputed when peeking Before/After or dragging split slider).
+    val enhancedPreview by produceState<Bitmap?>(
         initialValue = null,
         originalBytes,
         settings,
-        isEditingCrop,
-        compareOriginal
+        isEditingCrop
     ) {
         val bytes = originalBytes ?: return@produceState
+        if (isEditingCrop) return@produceState
         isProcessingPreview = true
         value = withContext(Dispatchers.Default) {
-            if (isEditingCrop || compareOriginal) {
-                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                val rot = ((settings.rotationDegrees % 360) + 360) % 360
-                if (decoded != null && rot != 0) {
-                    val m = Matrix().apply { postRotate(rot.toFloat()) }
-                    val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
-                    if (rotated !== decoded) decoded.recycle()
-                    rotated
-                } else {
-                    decoded
-                }
+            val res = imageProcessor.processImage(bytes, settings, maxDimensionPx = 1024)
+            if (res is AppResult.Success) {
+                BitmapFactory.decodeByteArray(res.data.bytes, 0, res.data.bytes.size)
             } else {
-                val res = imageProcessor.processImage(bytes, settings, maxDimensionPx = 1024)
-                if (res is AppResult.Success) {
-                    BitmapFactory.decodeByteArray(res.data.bytes, 0, res.data.bytes.size)
-                } else {
-                    null
-                }
+                null
             }
         }
         isProcessingPreview = false
     }
 
+    // Pixel-aligned cropped original (same crop quad & rotation, ORIGINAL filter) for instant 0ms Before/After & split slider.
+    val beforeCroppedBitmap by produceState<Bitmap?>(
+        initialValue = null,
+        originalBytes,
+        settings.cropQuad,
+        normRotation,
+        isEditingCrop
+    ) {
+        val bytes = originalBytes ?: return@produceState
+        if (isEditingCrop) return@produceState
+        value = withContext(Dispatchers.Default) {
+            val origSettings = ImageProcessingSettings.original().copy(
+                cropQuad = settings.cropQuad,
+                rotationDegrees = settings.rotationDegrees
+            )
+            val res = imageProcessor.processImage(bytes, origSettings, maxDimensionPx = 1024)
+            if (res is AppResult.Success) {
+                BitmapFactory.decodeByteArray(res.data.bytes, 0, res.data.bytes.size)
+            } else {
+                null
+            }
+        }
+    }
+
+    val activeEnhanced = enhancedPreview
+    val activeBefore = beforeCroppedBitmap ?: rawPreviewBitmap
+
     Scaffold(
         topBar = {
             TopAppBar(
                 windowInsets = WindowInsets(0),
-                title = { Text(if (isEditingCrop) "Adjust Corners" else "Enhance Page") },
+                title = {
+                    val base = if (isEditingCrop) "Adjust Corners" else "Enhance Page"
+                    Text(if (titleSuffix != null) "$base $titleSuffix" else base)
+                },
                 navigationIcon = {
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Outlined.Close, contentDescription = "Cancel")
@@ -226,30 +279,152 @@ fun PageEnhanceEditor(
                     .fillMaxWidth()
                     .weight(1f)
                     .heightIn(min = 200.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                if (previewBitmap != null) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        Image(
-                            bitmap = previewBitmap!!.asImageBitmap(),
-                            contentDescription = "Page preview",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        if (isEditingCrop) {
-                            val normRot = ((settings.rotationDegrees % 360) + 360) % 360
-                            val displayQuad = rotateQuadCW(settings.cropQuad, normRot)
+                if (isEditingCrop) {
+                    val cropBmp = rawPreviewBitmap
+                    if (cropBmp != null) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Image(
+                                bitmap = cropBmp.asImageBitmap(),
+                                contentDescription = "Crop preview",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            val displayQuad = rotateQuadCW(settings.cropQuad, normRotation)
                             QuadCropOverlay(
                                 quad = displayQuad,
-                                bitmap = previewBitmap!!,
+                                bitmap = cropBmp,
                                 onQuadChange = { updatedDisplayQuad ->
                                     hasEditedCrop = true
-                                    val unrotated = rotateQuadCW(updatedDisplayQuad, (360 - normRot) % 360)
+                                    val unrotated = rotateQuadCW(updatedDisplayQuad, (360 - normRotation) % 360)
                                     settings = settings.copy(cropQuad = unrotated)
                                 }
                             )
+                        }
+                    } else {
+                        CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                    }
+                } else if (activeEnhanced != null) {
+                    var previewBoxWidthPx by remember { mutableFloatStateOf(1f) }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clipToBounds()
+                            .onSizeChanged { previewBoxWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                            .pointerInput(splitCompare) {
+                                if (splitCompare) {
+                                    detectHorizontalDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        splitFraction = (splitFraction + dragAmount / previewBoxWidthPx)
+                                            .coerceIn(0.05f, 0.95f)
+                                    }
+                                } else {
+                                    detectTapGestures(
+                                        onPress = {
+                                            isPeekingOriginal = true
+                                            try {
+                                                awaitRelease()
+                                            } finally {
+                                                isPeekingOriginal = false
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                    ) {
+                        if (splitCompare && activeBefore != null) {
+                            // Left side: Original (pixel-aligned cropped)
+                            Image(
+                                bitmap = activeBefore.asImageBitmap(),
+                                contentDescription = "Original preview",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .drawWithContent {
+                                        clipRect(right = size.width * splitFraction) {
+                                            this@drawWithContent.drawContent()
+                                        }
+                                    }
+                            )
+                            // Right side: Enhanced
+                            Image(
+                                bitmap = activeEnhanced.asImageBitmap(),
+                                contentDescription = "Enhanced preview",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .drawWithContent {
+                                        clipRect(left = size.width * splitFraction) {
+                                            this@drawWithContent.drawContent()
+                                        }
+                                    }
+                            )
+                            // Sleek draggable vertical divider + handle
+                            val handleOffsetX = with(androidx.compose.ui.platform.LocalDensity.current) {
+                                (previewBoxWidthPx * splitFraction).toDp()
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .width(2.dp)
+                                    .align(Alignment.CenterStart)
+                                    .offset(x = handleOffsetX - 1.dp)
+                                    .background(Color.White)
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .align(Alignment.CenterStart)
+                                    .offset(x = handleOffsetX - 14.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Compare,
+                                        contentDescription = "Drag to compare",
+                                        tint = Color.Black,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            // Corner labels
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+                            ) {
+                                Text(
+                                    text = "Before",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
+                            ) {
+                                Text(
+                                    text = settings.mode.label,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
                         } else {
+                            val showingOriginal = isPeekingOriginal && activeBefore != null
+                            Image(
+                                bitmap = (if (showingOriginal) activeBefore!! else activeEnhanced).asImageBitmap(),
+                                contentDescription = "Page preview",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
                             Surface(
                                 color = Color.Black.copy(alpha = 0.55f),
                                 shape = RoundedCornerShape(16.dp),
@@ -258,11 +433,27 @@ fun PageEnhanceEditor(
                                     .padding(8.dp)
                             ) {
                                 Text(
-                                    text = if (compareOriginal) "Original" else settings.mode.label,
+                                    text = if (showingOriginal) "Original" else settings.mode.label,
                                     color = Color.White,
                                     style = MaterialTheme.typography.bodyMedium,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
+                            }
+                            if (!showingOriginal) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Hold to compare",
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -279,7 +470,10 @@ fun PageEnhanceEditor(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 OutlinedButton(
-                    onClick = { isEditingCrop = !isEditingCrop },
+                    onClick = {
+                        isEditingCrop = !isEditingCrop
+                        if (isEditingCrop) splitCompare = false
+                    },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier.weight(1f).height(34.dp)
                 ) {
@@ -309,14 +503,17 @@ fun PageEnhanceEditor(
                     )
                 }
                 OutlinedButton(
-                    onClick = { compareOriginal = !compareOriginal },
+                    onClick = {
+                        isEditingCrop = false
+                        splitCompare = !splitCompare
+                    },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier.weight(1f).height(34.dp)
                 ) {
                     Icon(Icons.Outlined.Compare, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        if (compareOriginal) "After" else "Before",
+                        if (splitCompare) "Single" else "Compare",
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         softWrap = false
@@ -340,7 +537,7 @@ fun PageEnhanceEditor(
                         onClick = {
                             // Immediately exit crop/compare view so tapping any filter gives an instant live preview.
                             isEditingCrop = false
-                            compareOriginal = false
+                            isPeekingOriginal = false
                             updateSettings(
                                 ImageProcessingSettings.forPreset(
                                     mode = mode,
@@ -439,7 +636,7 @@ fun PageEnhanceEditor(
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier.weight(1f).height(40.dp)
                 ) {
-                    Text("Apply", maxLines = 1, softWrap = false)
+                    Text(applyButtonLabel, maxLines = 1, softWrap = false)
                 }
             }
         }

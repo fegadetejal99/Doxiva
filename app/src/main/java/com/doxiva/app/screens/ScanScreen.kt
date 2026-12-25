@@ -153,6 +153,7 @@ fun ScanScreen(
     var step by remember { mutableStateOf(CaptureStep.CAMERA) }
     var retakingPageId by remember { mutableStateOf<String?>(null) }
     var editingPageId by remember { mutableStateOf<String?>(null) }
+    var reviewQueuePageIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var duplicateWarningTitles by remember { mutableStateOf<List<String>?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var appendError by remember { mutableStateOf<String?>(null) }
@@ -340,6 +341,7 @@ fun ScanScreen(
                         cameraError = cameraError,
                         isCapturing = isCapturing,
                         pageCount = state.pages.size,
+                        lastCapturedUri = state.pages.lastOrNull()?.sourceUri,
                         isIdCardMode = isIdCardMode,
                         idCardStepLabel = if (idCardFrontFile == null) "Capture Front" else "Capture Back",
                         sessionCacheDir = sessionCacheDir,
@@ -396,8 +398,7 @@ fun ScanScreen(
                                 val draft = CapturedPageDraft(sourceUri = uriString, extension = "jpg")
                                 sessionManager.addPage(draft)
                                 scope.launch { sessionManager.autoDetectBoundaries(draft.id) }
-                                step = CaptureStep.REVIEW
-                                editingPageId = draft.id
+                                // Stay on camera so users can capture all pages rapidly, then review/crop together.
                             }
                         },
                         onCaptureError = { message ->
@@ -407,7 +408,9 @@ fun ScanScreen(
                         onFinishCapturing = {
                             if (state.pages.isNotEmpty()) {
                                 retakingPageId = null
+                                reviewQueuePageIds = state.pages.map { it.id }
                                 step = CaptureStep.REVIEW
+                                editingPageId = state.pages.first().id
                             }
                         }
                     )
@@ -591,19 +594,40 @@ fun ScanScreen(
 
     val pageBeingEdited = state.pages.firstOrNull { it.id == editingPageId }
     if (pageBeingEdited != null) {
+        val queueIdx = reviewQueuePageIds.indexOf(pageBeingEdited.id)
+        val inBatchQueue = queueIdx >= 0 && reviewQueuePageIds.size > 1
+        val hasNextInQueue = inBatchQueue && queueIdx < reviewQueuePageIds.lastIndex
+        val titleSuffix = if (inBatchQueue) "(${queueIdx + 1}/${reviewQueuePageIds.size})" else null
+        val applyLabel = when {
+            hasNextInQueue -> "Next"
+            inBatchQueue -> "Done"
+            else -> "Apply"
+        }
         PageEnhanceEditor(
             page = pageBeingEdited,
             imageReader = imageReader,
             imageProcessor = imageProcessor,
+            initialCropMode = true,
+            titleSuffix = titleSuffix,
+            applyButtonLabel = applyLabel,
             onApplyToPage = { updatedSettings ->
                 sessionManager.updatePageProcessing(pageBeingEdited.id, updatedSettings)
-                editingPageId = null
+                if (hasNextInQueue) {
+                    editingPageId = reviewQueuePageIds[queueIdx + 1]
+                } else {
+                    reviewQueuePageIds = emptyList()
+                    editingPageId = null
+                }
             },
             onApplyToAll = { updatedSettings ->
                 sessionManager.applyProcessingToAll(updatedSettings, sourcePageId = pageBeingEdited.id)
+                reviewQueuePageIds = emptyList()
                 editingPageId = null
             },
-            onDismiss = { editingPageId = null }
+            onDismiss = {
+                reviewQueuePageIds = emptyList()
+                editingPageId = null
+            }
         )
     }
 
@@ -681,6 +705,7 @@ private fun CameraCaptureStep(
     cameraError: String?,
     isCapturing: Boolean,
     pageCount: Int,
+    lastCapturedUri: String?,
     isIdCardMode: Boolean,
     idCardStepLabel: String,
     sessionCacheDir: File,
@@ -935,12 +960,69 @@ private fun CameraCaptureStep(
 
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                     if (pageCount > 0 && !isIdCardMode) {
-                        FilledTonalButton(
-                            onClick = onFinishCapturing,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.height(36.dp)
+                        val lastThumb by produceState<Bitmap?>(initialValue = null, lastCapturedUri) {
+                            val uriStr = lastCapturedUri ?: return@produceState
+                            value = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val path = Uri.parse(uriStr).path ?: return@runCatching null
+                                    val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+                                    BitmapFactory.decodeFile(path, opts)
+                                }.getOrNull()
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onFinishCapturing)
+                                .padding(2.dp)
                         ) {
-                            Text("Done ($pageCount)", maxLines = 1, softWrap = false)
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 40.dp, height = 48.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(1.5.dp, Color.White, RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.2f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (lastThumb != null) {
+                                        Image(
+                                            bitmap = lastThumb!!.asImageBitmap(),
+                                            contentDescription = "Last captured page",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(18.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = pageCount.toString(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = onFinishCapturing,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.height(36.dp)
+                            ) {
+                                Text("Next", maxLines = 1, softWrap = false)
+                            }
                         }
                     } else {
                         Column(

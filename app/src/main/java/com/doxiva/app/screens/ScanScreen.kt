@@ -379,7 +379,7 @@ fun ScanScreen(
                 editingPageId = null
             },
             onApplyToAll = { updatedSettings ->
-                sessionManager.applyProcessingToAll(updatedSettings)
+                sessionManager.applyProcessingToAll(updatedSettings, sourcePageId = pageBeingEdited.id)
                 editingPageId = null
             },
             onDismiss = { editingPageId = null }

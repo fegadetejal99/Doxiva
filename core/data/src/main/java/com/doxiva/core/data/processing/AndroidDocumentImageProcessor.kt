@@ -622,7 +622,14 @@ class AndroidDocumentImageProcessor(
         )
 
         val matrix = Matrix()
-        if (!matrix.setPolyToPoly(srcPoints, 0, dstPoints, 0, 4)) return source
+        if (!matrix.setPolyToPoly(srcPoints, 0, dstPoints, 0, 4)) {
+            // Fallback to bounding-box crop rather than returning the entire uncropped frame.
+            val minX = minOf(tlX, trX, brX, blX).roundToInt().coerceIn(0, source.width - 1)
+            val minY = minOf(tlY, trY, brY, blY).roundToInt().coerceIn(0, source.height - 1)
+            val maxX = maxOf(tlX, trX, brX, blX).roundToInt().coerceIn(minX + 1, source.width)
+            val maxY = maxOf(tlY, trY, brY, blY).roundToInt().coerceIn(minY + 1, source.height)
+            return Bitmap.createBitmap(source, minX, minY, maxX - minX, maxY - minY)
+        }
 
         val output = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)

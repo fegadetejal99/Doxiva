@@ -158,13 +158,17 @@ class ScanSessionManager(
         }
     }
 
-    fun applyProcessingToAll(settings: ImageProcessingSettings) {
+    fun applyProcessingToAll(settings: ImageProcessingSettings, sourcePageId: String? = null) {
         _state.update { current ->
             current.copy(
                 pages = current.pages.map { page ->
-                    // Apply tone/enhancement/rotation globally while keeping each page's own crop quad
+                    val targetQuad = if (page.id == sourcePageId) {
+                        settings.cropQuad
+                    } else {
+                        page.processingSettings.cropQuad
+                    }
                     page.copy(
-                        processingSettings = settings.copy(cropQuad = page.processingSettings.cropQuad)
+                        processingSettings = settings.copy(cropQuad = targetQuad)
                     )
                 },
                 errorMessage = null
@@ -186,10 +190,14 @@ class ScanSessionManager(
         if (payload is AppResult.Success) {
             val quadResult = processor.detectDocumentQuad(payload.data.bytes)
             if (quadResult is AppResult.Success) {
-                updatePageProcessing(
-                    pageId,
-                    draft.processingSettings.copy(cropQuad = quadResult.data)
-                )
+                val latest = _state.value.pages.firstOrNull { it.id == pageId } ?: return
+                // Never overwrite a crop quad that the user already adjusted manually.
+                if (latest.processingSettings.cropQuad.isFullFrame()) {
+                    updatePageProcessing(
+                        pageId,
+                        latest.processingSettings.copy(cropQuad = quadResult.data)
+                    )
+                }
             }
         }
     }

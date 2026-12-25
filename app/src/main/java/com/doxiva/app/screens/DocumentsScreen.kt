@@ -329,7 +329,7 @@ fun DocumentsScreen(
                                     text = header.uppercase(Locale.US),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                                    modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
                                 )
                             }
                         }
@@ -372,7 +372,7 @@ fun DocumentsScreen(
                                     text = header.uppercase(Locale.US),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                                    modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
                                 )
                             }
                         }
@@ -602,7 +602,7 @@ fun CompactDocumentItem(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(1f)
+                        .aspectRatio(0.75f)
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
@@ -611,8 +611,8 @@ fun CompactDocumentItem(
                         Image(
                             bitmap = bmp.asImageBitmap(),
                             contentDescription = doc.title,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize().padding(6.dp)
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     } else {
                         Icon(

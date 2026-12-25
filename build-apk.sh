@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+BUILD_TYPE="debug"
+RUN_TESTS=false
+
+for arg in "$@"; do
+    case "$arg" in
+        debug|release|all)
+            BUILD_TYPE="$arg"
+            ;;
+        --test)
+            RUN_TESTS=true
+            ;;
+        -h|--help)
+            echo "Usage: ./build-apk.sh [debug|release|all] [--test]"
+            echo "  debug    Build debug APK (default)"
+            echo "  release  Build R8-minified release APK"
+            echo "  all      Build both debug and release APKs"
+            echo "  --test   Run JVM unit tests before building APKs"
+            exit 0
+            ;;
+        *)
+            echo "Unknown argument: $arg" >&2
+            echo "Run './build-apk.sh --help' for usage." >&2
+            exit 1
+            ;;
+    esac
+done
+
+TASKS=()
+if [[ "$RUN_TESTS" == true ]]; then
+    TASKS+=(":core:model:test" "testDebugUnitTest")
+fi
+
+case "$BUILD_TYPE" in
+    debug)
+        TASKS+=(":app:assembleDebug")
+        ;;
+    release)
+        TASKS+=(":app:assembleRelease")
+        ;;
+    all)
+        TASKS+=(":app:assembleDebug" ":app:assembleRelease")
+        ;;
+esac
+
+echo "Running Gradle tasks: ${TASKS[*]}"
+./gradlew "${TASKS[@]}"
+
+echo ""
+echo "Build complete. Generated APK(s):"
+if [[ "$BUILD_TYPE" == "debug" || "$BUILD_TYPE" == "all" ]]; then
+    echo "  Debug:   $SCRIPT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+fi
+if [[ "$BUILD_TYPE" == "release" || "$BUILD_TYPE" == "all" ]]; then
+    echo "  Release: $SCRIPT_DIR/app/build/outputs/apk/release/app-release-unsigned.apk"
+fi

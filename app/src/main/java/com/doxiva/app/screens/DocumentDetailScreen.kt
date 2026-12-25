@@ -31,8 +31,27 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Surface
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import com.doxiva.core.data.pdf.DocumentExportService
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.NotificationsActive
@@ -75,7 +94,6 @@ import com.doxiva.core.data.repository.DocumentPageRepository
 import com.doxiva.core.data.repository.DocumentRepository
 import com.doxiva.core.data.repository.FolderRepository
 import com.doxiva.core.data.reminder.DocumentReminderService
-import com.doxiva.core.data.service.OcrService
 import com.doxiva.core.data.storage.DocumentManagementCoordinator
 import com.doxiva.core.model.Document
 import com.doxiva.core.model.DocumentPage
@@ -97,10 +115,10 @@ fun DocumentDetailScreen(
     folderRepository: FolderRepository,
     groupRepository: DocumentGroupRepository,
     metadataRepository: DocumentMetadataRepository,
-    ocrService: OcrService,
     storageAdapter: StorageAdapter,
     managementCoordinator: DocumentManagementCoordinator,
     reminderService: DocumentReminderService,
+    exportService: DocumentExportService,
     onBack: () -> Unit,
     onOpenPdfTools: (String) -> Unit
 ) {
@@ -125,14 +143,16 @@ fun DocumentDetailScreen(
     var showGroupsDialog by remember { mutableStateOf(false) }
     var showMetadataDialog by remember { mutableStateOf(false) }
     var showReminderDialog by remember { mutableStateOf(false) }
+    var showExportSheet by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var currentPageIndex by remember { mutableIntStateOf(0) }
+    var isGridPages by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
         showReminderDialog = true
     }
-    var isRunningOcr by remember { mutableStateOf(false) }
-    var ocrError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(documentId) {
         val res = documentRepository.getById(documentId)
@@ -147,7 +167,13 @@ fun DocumentDetailScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(currentDoc?.title ?: "Document") },
+                title = {
+                    Text(
+                        text = currentDoc?.title ?: "Document",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
@@ -155,6 +181,14 @@ fun DocumentDetailScreen(
                 },
                 actions = {
                     if (currentDoc != null) {
+                        if (pages.size > 1) {
+                            IconButton(onClick = { isGridPages = !isGridPages }) {
+                                Icon(
+                                    imageVector = if (isGridPages) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
+                                    contentDescription = if (isGridPages) "Single page view" else "Grid view"
+                                )
+                            }
+                        }
                         IconButton(onClick = {
                             scope.launch {
                                 val nextFav = !currentDoc.isFavorite
@@ -168,15 +202,105 @@ fun DocumentDetailScreen(
                                 tint = if (currentDoc.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
                         }
-                        IconButton(onClick = { showRenameDialog = true }) {
-                            Icon(Icons.Outlined.Edit, contentDescription = "Rename")
-                        }
-                        IconButton(onClick = { showDeleteConfirm = true }) {
-                            Icon(Icons.Outlined.Delete, contentDescription = "Delete")
+                        IconButton(onClick = { showOverflowMenu = true }) {
+                            Icon(Icons.Outlined.MoreVert, contentDescription = "More actions")
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Export") },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showExportSheet = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Reminder") },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            showReminderDialog = true
+                                        }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Rename") },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showRenameDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Duplicate") },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        scope.launch { managementCoordinator.copyDocument(currentDoc.id) }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showDeleteConfirm = true
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (currentDoc != null) {
+                Surface(
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = DoxivaSpacing.sm, vertical = DoxivaSpacing.xs),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CompactQuickActionButton(
+                            icon = Icons.Outlined.Share,
+                            label = "Export",
+                            onClick = { showExportSheet = true },
+                            modifier = Modifier.weight(1f)
+                        )
+                        CompactQuickActionButton(
+                            icon = Icons.Outlined.PictureAsPdf,
+                            label = "PDF",
+                            onClick = { onOpenPdfTools(currentDoc.id) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        CompactQuickActionButton(
+                            icon = Icons.Outlined.FolderOpen,
+                            label = "Move",
+                            onClick = { showMoveDialog = true },
+                            modifier = Modifier.weight(1f)
+                        )
+                        CompactQuickActionButton(
+                            icon = Icons.Outlined.CollectionsBookmark,
+                            label = "Groups",
+                            onClick = { showGroupsDialog = true },
+                            modifier = Modifier.weight(1f)
+                        )
+                        CompactQuickActionButton(
+                            icon = Icons.Outlined.Edit,
+                            label = "Info",
+                            onClick = { showMetadataDialog = true },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
         }
     ) { innerPadding ->
         if (currentDoc == null) {
@@ -191,199 +315,56 @@ fun DocumentDetailScreen(
             return@Scaffold
         }
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(DoxivaSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(DoxivaSpacing.md)
-        ) {
-            item {
-                Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(DoxivaSpacing.md)) {
-                        Text(currentDoc.title, style = MaterialTheme.typography.titleLarge)
-                        Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-                        Text(
-                            text = "${currentDoc.pageCount} pages • ${currentDoc.documentType} • ${currentDoc.storageProvider.name}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "Created: ${dateFormat.format(Date(currentDoc.createdAt))}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "Modified: ${dateFormat.format(Date(currentDoc.updatedAt))}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (docGroups.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.xs)) {
-                                docGroups.forEach { grp ->
-                                    AssistChip(
-                                        onClick = { showGroupsDialog = true },
-                                        label = { Text(grp.name) },
-                                        leadingIcon = { Icon(Icons.Outlined.CollectionsBookmark, null) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+        if (pages.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "No pages",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)
-                ) {
-                    OutlinedButton(
-                        onClick = { onOpenPdfTools(currentDoc.id) },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = null)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("PDF")
-                    }
-                    OutlinedButton(
-                        onClick = { showMoveDialog = true },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Outlined.FolderOpen, contentDescription = null)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Move")
-                    }
-                    OutlinedButton(
-                        onClick = { showGroupsDialog = true },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Outlined.CollectionsBookmark, contentDescription = null)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Groups")
-                    }
-                    OutlinedButton(
+        } else if (isGridPages) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(DoxivaSpacing.sm),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                gridItemsIndexed(pages, key = { _, p -> p.id }) { idx, page ->
+                    SquarePageGridItem(
+                        page = page,
+                        pageNumber = idx + 1,
+                        storageAdapter = storageAdapter,
                         onClick = {
-                            scope.launch {
-                                managementCoordinator.copyDocument(currentDoc.id)
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = null)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Copy")
-                    }
+                            currentPageIndex = idx
+                            isGridPages = false
+                        }
+                    )
                 }
             }
-
-            item {
-                Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(DoxivaSpacing.md)) {
-                        Text("OCR & Metadata", style = MaterialTheme.typography.titleMedium)
-                        Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-                        val meta = metadata
-                        if (meta != null) {
-                            Text(
-                                text = "Category: ${meta.category ?: "Unclassified"} • ${if (meta.isUserVerified) "Verified" else "Auto-extracted"}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            meta.issuer?.let {
-                                Text("Issuer: $it", style = MaterialTheme.typography.bodyMedium)
-                            }
-                            meta.referenceNumber?.let {
-                                Text("Ref: $it", style = MaterialTheme.typography.bodyMedium)
-                            }
-                            meta.ocrText?.take(180)?.let { preview ->
-                                Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-                                Text(
-                                    text = preview + if ((meta.ocrText?.length ?: 0) > 180) "..." else "",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = "No OCR text or metadata extracted yet.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        ocrError?.let { err ->
-                            Text(
-                                text = err,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)
-                        ) {
-                            OutlinedButton(
-                                enabled = !isRunningOcr,
-                                onClick = {
-                                    scope.launch {
-                                        isRunningOcr = true
-                                        ocrError = null
-                                        val res = ocrService.analyzeAndSaveMetadata(currentDoc.id)
-                                        if (res is AppResult.Error) {
-                                            ocrError = res.error.message
-                                        } else {
-                                            val refreshed = documentRepository.getById(currentDoc.id)
-                                            if (refreshed is AppResult.Success) document = refreshed.data
-                                        }
-                                        isRunningOcr = false
-                                    }
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Outlined.DocumentScanner, contentDescription = null)
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (isRunningOcr) "Running OCR..." else "Run OCR")
-                            }
-                            OutlinedButton(
-                                onClick = { showMetadataDialog = true },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Outlined.Edit, contentDescription = null)
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Edit Metadata")
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-                        OutlinedButton(
-                            onClick = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    showReminderDialog = true
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Outlined.NotificationsActive, contentDescription = null)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                activeReminder?.let {
-                                    "Reminder: ${dateFormat.format(Date(it.triggerAt))}"
-                                } ?: "Set Expiry / Renewal Reminder"
-                            )
-                        }
-                    }
-                }
-            }
-
-            itemsIndexed(pages, key = { _, p -> p.id }) { idx, page ->
+        } else {
+            val safeIdx = currentPageIndex.coerceIn(0, pages.lastIndex)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = DoxivaSpacing.sm, vertical = DoxivaSpacing.xs)
+            ) {
                 DocumentPagePreviewItem(
-                    page = page,
-                    pageNumber = idx + 1,
-                    storageAdapter = storageAdapter
+                    page = pages[safeIdx],
+                    pageNumber = safeIdx + 1,
+                    totalPages = pages.size,
+                    storageAdapter = storageAdapter,
+                    onPrev = if (safeIdx > 0) ({ currentPageIndex = safeIdx - 1 }) else null,
+                    onNext = if (safeIdx < pages.lastIndex) ({ currentPageIndex = safeIdx + 1 }) else null
                 )
             }
         }
@@ -576,6 +557,17 @@ fun DocumentDetailScreen(
         )
     }
 
+    if (showExportSheet && currentDoc != null) {
+        ExportBottomSheet(
+            documentId = currentDoc.id,
+            documentTitle = currentDoc.title,
+            pageCount = pages.size.coerceAtLeast(currentDoc.pageCount),
+            initialPageIndex = currentPageIndex,
+            exportService = exportService,
+            onDismiss = { showExportSheet = false }
+        )
+    }
+
     if (showDeleteConfirm && currentDoc != null) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
@@ -598,46 +590,205 @@ fun DocumentDetailScreen(
 }
 
 @Composable
-private fun DocumentPagePreviewItem(
+private fun SquarePageGridItem(
     page: DocumentPage,
     pageNumber: Int,
-    storageAdapter: StorageAdapter
+    storageAdapter: StorageAdapter,
+    onClick: () -> Unit
 ) {
     val bitmap by produceState<Bitmap?>(initialValue = null, page.id, page.processedImagePath, page.originalImagePath) {
         val ref = page.processedImagePath ?: page.originalImagePath ?: return@produceState
         val bytesRes = storageAdapter.read(ref)
         if (bytesRes is AppResult.Success) {
             value = withContext(Dispatchers.Default) {
-                val bytes = bytesRes.data
-                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                BitmapFactory.decodeByteArray(bytesRes.data, 0, bytesRes.data.size, opts)
             }
         }
     }
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap!!.asImageBitmap(),
+                    contentDescription = "Page $pageNumber",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                CircularProgressIndicator(strokeWidth = 2.dp)
+            }
+        }
+    }
+}
 
-    Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(DoxivaSpacing.sm)) {
-            Text(
-                text = "Page $pageNumber" + if (page.processedImagePath != null) " (Enhanced)" else "",
-                style = MaterialTheme.typography.labelLarge
+@Composable
+private fun CompactQuickActionButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun DocumentPagePreviewItem(
+    page: DocumentPage,
+    pageNumber: Int,
+    totalPages: Int,
+    storageAdapter: StorageAdapter,
+    onPrev: (() -> Unit)?,
+    onNext: (() -> Unit)?
+) {
+    var loadError by remember(page.id) { mutableStateOf<String?>(null) }
+    var isLoading by remember(page.id) { mutableStateOf(true) }
+    var scale by remember(page.id) { mutableFloatStateOf(1f) }
+    var offsetX by remember(page.id) { mutableFloatStateOf(0f) }
+    var offsetY by remember(page.id) { mutableFloatStateOf(0f) }
+
+    val bitmap by produceState<Bitmap?>(initialValue = null, page.id, page.processedImagePath, page.originalImagePath) {
+        isLoading = true
+        loadError = null
+        val ref = page.processedImagePath ?: page.originalImagePath
+        if (ref == null) {
+            loadError = "Page file reference is missing"
+            isLoading = false
+            return@produceState
+        }
+        when (val bytesRes = storageAdapter.read(ref)) {
+            is AppResult.Success -> {
+                val decoded = withContext(Dispatchers.Default) {
+                    val bytes = bytesRes.data
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                }
+                if (decoded == null) {
+                    loadError = "Unable to decode page image"
+                }
+                value = decoded
+            }
+            is AppResult.Error -> {
+                loadError = bytesRes.error.message
+            }
+        }
+        isLoading = false
+    }
+
+    Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(DoxivaSpacing.sm)) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(320.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp)),
+                    .height(380.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
+                    .clipToBounds()
+                    .pointerInput(page.id) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (scale > 1.1f) {
+                                    scale = 1f
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                } else {
+                                    scale = 2.5f
+                                }
+                            }
+                        )
+                    }
+                    .pointerInput(page.id) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                            scale = nextScale
+                            if (nextScale > 1f) {
+                                offsetX += pan.x
+                                offsetY += pan.y
+                            } else {
+                                offsetX = 0f
+                                offsetY = 0f
+                            }
+                        }
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                if (bitmap != null) {
-                    Image(
+                when {
+                    isLoading -> CircularProgressIndicator()
+                    loadError != null -> Text(
+                        text = loadError ?: "Preview unavailable",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(DoxivaSpacing.md)
+                    )
+                    bitmap != null -> Image(
                         bitmap = bitmap!!.asImageBitmap(),
                         contentDescription = "Page $pageNumber",
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offsetX,
+                                translationY = offsetY
+                            )
                     )
-                } else {
-                    CircularProgressIndicator()
+                }
+            }
+            if (totalPages > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(enabled = onPrev != null, onClick = { onPrev?.invoke() }) {
+                        Text("Prev")
+                    }
+                    Text(
+                        text = "Page $pageNumber of $totalPages",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(enabled = onNext != null, onClick = { onNext?.invoke() }) {
+                        Text("Next")
+                    }
                 }
             }
         }

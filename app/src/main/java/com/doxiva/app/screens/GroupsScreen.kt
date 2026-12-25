@@ -60,7 +60,6 @@ import kotlinx.coroutines.launch
 @Composable
 fun GroupsScreen(
     groupRepository: DocumentGroupRepository,
-    onBack: () -> Unit,
     onOpenGroup: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -75,18 +74,13 @@ fun GroupsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Document Groups") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                title = { Text("Groups") },
+                actions = {
+                    IconButton(onClick = { showCreateDialog = true }) {
+                        Icon(Icons.Outlined.Add, contentDescription = "New Group")
                     }
                 }
             )
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = { showCreateDialog = true }) {
-                Icon(Icons.Outlined.Add, contentDescription = "New Group")
-            }
         }
     ) { innerPadding ->
         Column(

@@ -1,13 +1,15 @@
 package com.doxiva.app.navigation
 
+import android.net.Uri
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -60,9 +62,9 @@ object DoxivaRoute {
     fun pdfTools(documentId: String? = null): String =
         if (documentId != null) "pdf_tools?docId=$documentId" else "pdf_tools"
 
-    fun documentDetail(documentId: String): String = "document_detail/$documentId"
+    fun documentDetail(documentId: String): String = "document_detail/${Uri.encode(documentId)}"
 
-    fun groupDetail(groupId: String): String = "group_detail/$groupId"
+    fun groupDetail(groupId: String): String = "group_detail/${Uri.encode(groupId)}"
 }
 
 private data class TopLevelDestination(
@@ -72,10 +74,11 @@ private data class TopLevelDestination(
 )
 
 private val topLevelDestinations = listOf(
-    TopLevelDestination(DoxivaRoute.HOME, "Home", Icons.Outlined.Home),
     TopLevelDestination(DoxivaRoute.DOCUMENTS, "Documents", Icons.Outlined.Description),
     TopLevelDestination(DoxivaRoute.FOLDERS, "Folders", Icons.Outlined.Folder),
-    TopLevelDestination(DoxivaRoute.SETTINGS, "Settings", Icons.Outlined.Settings)
+    TopLevelDestination(DoxivaRoute.GROUPS, "Groups", Icons.Outlined.CollectionsBookmark),
+    TopLevelDestination(DoxivaRoute.SEARCH, "Search", Icons.Outlined.Search),
+    TopLevelDestination(DoxivaRoute.SCAN, "Scan", Icons.Outlined.CameraAlt)
 )
 
 @Composable
@@ -84,7 +87,8 @@ fun DoxivaAppShell(container: AppContainer) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val showTopLevelNav = topLevelDestinations.any { dest ->
-        currentDestination?.hierarchy?.any { it.route == dest.route } == true
+        dest.route != DoxivaRoute.SCAN &&
+            currentDestination?.hierarchy?.any { it.route == dest.route } == true
     }
     val useNavigationRail = LocalConfiguration.current.screenWidthDp >= 600
 
@@ -108,7 +112,13 @@ fun DoxivaAppShell(container: AppContainer) {
                         } == true
                         NavigationBarItem(
                             selected = selected,
-                            onClick = { navigateTopLevel(destination.route) },
+                            onClick = {
+                                if (destination.route == DoxivaRoute.SCAN) {
+                                    navController.navigate(DoxivaRoute.SCAN)
+                                } else {
+                                    navigateTopLevel(destination.route)
+                                }
+                            },
                             icon = {
                                 Icon(
                                     imageVector = destination.icon,
@@ -135,7 +145,13 @@ fun DoxivaAppShell(container: AppContainer) {
                         } == true
                         NavigationRailItem(
                             selected = selected,
-                            onClick = { navigateTopLevel(destination.route) },
+                            onClick = {
+                                if (destination.route == DoxivaRoute.SCAN) {
+                                    navController.navigate(DoxivaRoute.SCAN)
+                                } else {
+                                    navigateTopLevel(destination.route)
+                                }
+                            },
                             icon = {
                                 Icon(
                                     imageVector = destination.icon,
@@ -161,7 +177,7 @@ fun DoxivaAppShell(container: AppContainer) {
                         }
                     },
                     onNavigateToHome = {
-                        navController.navigate(DoxivaRoute.HOME) {
+                        navController.navigate(DoxivaRoute.DOCUMENTS) {
                             popUpTo(DoxivaRoute.SPLASH) { inclusive = true }
                         }
                     }
@@ -171,7 +187,7 @@ fun DoxivaAppShell(container: AppContainer) {
                 OnboardingScreen(
                     preferencesRepository = container.userPreferencesRepository,
                     onContinue = {
-                        navController.navigate(DoxivaRoute.HOME) {
+                        navController.navigate(DoxivaRoute.DOCUMENTS) {
                             popUpTo(DoxivaRoute.ONBOARDING) { inclusive = true }
                         }
                     }
@@ -194,9 +210,6 @@ fun DoxivaAppShell(container: AppContainer) {
             composable(DoxivaRoute.SEARCH) {
                 SearchScreen(
                     searchRepository = container.searchRepository,
-                    folderRepository = container.folderRepository,
-                    groupRepository = container.documentGroupRepository,
-                    onBack = { navController.popBackStack() },
                     onOpenDocument = { docId -> navController.navigate(DoxivaRoute.documentDetail(docId)) }
                 )
             }
@@ -206,6 +219,7 @@ fun DoxivaAppShell(container: AppContainer) {
                     sessionManager = sessionManager,
                     imageReader = container.imageSourceReader,
                     imageProcessor = container.documentImageProcessor,
+                    pdfPageImporter = container.pdfPageImporter,
                     onClose = { navController.popBackStack() },
                     onSaved = {
                         navController.popBackStack()
@@ -218,17 +232,21 @@ fun DoxivaAppShell(container: AppContainer) {
                     documentRepository = container.documentRepository,
                     folderRepository = container.folderRepository,
                     groupRepository = container.documentGroupRepository,
+                    preferencesRepository = container.userPreferencesRepository,
                     managementCoordinator = container.documentManagementCoordinator,
                     storageCoordinator = container.documentStorageCoordinator,
+                    exportService = container.documentExportService,
                     onOpenDocumentDetail = { docId -> navController.navigate(DoxivaRoute.documentDetail(docId)) },
-                    onOpenPdfTools = { docId -> navController.navigate(DoxivaRoute.pdfTools(docId)) }
+                    onOpenPdfTools = { docId -> navController.navigate(DoxivaRoute.pdfTools(docId)) },
+                    onOpenSettings = { navController.navigate(DoxivaRoute.SETTINGS) }
                 )
             }
             composable(
                 route = DoxivaRoute.DOCUMENT_DETAIL,
                 arguments = listOf(navArgument("docId") { type = NavType.StringType })
             ) { backStackEntry ->
-                val docId = backStackEntry.arguments?.getString("docId") ?: return@composable
+                val rawDocId = backStackEntry.arguments?.getString("docId") ?: return@composable
+                val docId = Uri.decode(rawDocId)
                 DocumentDetailScreen(
                     documentId = docId,
                     documentRepository = container.documentRepository,
@@ -236,8 +254,8 @@ fun DoxivaAppShell(container: AppContainer) {
                     folderRepository = container.folderRepository,
                     groupRepository = container.documentGroupRepository,
                     metadataRepository = container.documentMetadataRepository,
-                    ocrService = container.ocrService,
                     reminderService = container.reminderService,
+                    exportService = container.documentExportService,
                     storageAdapter = container.storageAdapter,
                     managementCoordinator = container.documentManagementCoordinator,
                     onBack = { navController.popBackStack() },
@@ -247,7 +265,6 @@ fun DoxivaAppShell(container: AppContainer) {
             composable(DoxivaRoute.GROUPS) {
                 GroupsScreen(
                     groupRepository = container.documentGroupRepository,
-                    onBack = { navController.popBackStack() },
                     onOpenGroup = { groupId -> navController.navigate(DoxivaRoute.groupDetail(groupId)) }
                 )
             }
@@ -255,7 +272,8 @@ fun DoxivaAppShell(container: AppContainer) {
                 route = DoxivaRoute.GROUP_DETAIL,
                 arguments = listOf(navArgument("groupId") { type = NavType.StringType })
             ) { backStackEntry ->
-                val groupId = backStackEntry.arguments?.getString("groupId") ?: return@composable
+                val rawGroupId = backStackEntry.arguments?.getString("groupId") ?: return@composable
+                val groupId = Uri.decode(rawGroupId)
                 GroupDetailScreen(
                     groupId = groupId,
                     groupRepository = container.documentGroupRepository,

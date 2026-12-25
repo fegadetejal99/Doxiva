@@ -126,7 +126,7 @@ fun MetadataReviewDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("More details (Issuer, Ref #, OCR, Custom)")
+                        Text("More details (Issuer, Ref #, Custom)")
                         Icon(
                             imageVector = if (showAdvanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                             contentDescription = null
@@ -162,13 +162,6 @@ fun MetadataReviewDialog(
                             onValueChange = { accountNumber = it },
                             label = { Text("Account / Policy Number") },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = ocrText,
-                            onValueChange = { ocrText = it },
-                            label = { Text("OCR Text") },
-                            maxLines = 5,
                             modifier = Modifier.fillMaxWidth()
                         )
 

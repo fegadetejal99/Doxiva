@@ -74,3 +74,20 @@ enum class AutoLockTimeout(val durationMillis: Long, val label: String) {
     FIVE_MINUTES(300_000L, "After 5 minutes"),
     NEVER(-1L, "Never (Manual only)")
 }
+
+/**
+ * Persisted document list/grid display density preference.
+ */
+enum class ViewDensity(val label: String) {
+    COMPACT_LIST("Compact List"),
+    GRID_2COL("2-Col Grid")
+}
+
+/**
+ * User-controlled document list grouping mode. Defaults to [NONE].
+ */
+enum class DocumentGroupingMode(val label: String) {
+    NONE("None"),
+    BY_GROUP("By Group"),
+    BY_FOLDER("By Folder")
+}

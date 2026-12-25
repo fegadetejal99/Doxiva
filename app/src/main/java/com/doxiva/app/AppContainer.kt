@@ -9,7 +9,10 @@ import com.doxiva.core.data.drive.GoogleAuthManager
 import com.doxiva.core.data.drive.PlayServicesGoogleAuthManager
 import com.doxiva.core.data.drive.RoomRemoteMappingStore
 import com.doxiva.core.data.ocr.MlKitOcrService
+import com.doxiva.core.data.pdf.DocumentExportService
 import com.doxiva.core.data.pdf.PdfBoxPdfService
+import com.doxiva.core.data.scan.AndroidPdfPageImporter
+import com.doxiva.core.data.scan.PdfPageImporter
 import com.doxiva.core.data.processing.AndroidDocumentImageProcessor
 import com.doxiva.core.data.processing.DocumentImageProcessor
 import com.doxiva.core.data.reminder.DocumentReminderService
@@ -150,6 +153,19 @@ class AppContainer(context: Context) {
 
     val pdfService: PdfService by lazy {
         PdfBoxPdfService(context = context, dispatchers = dispatchers)
+    }
+
+    val pdfPageImporter: PdfPageImporter by lazy {
+        AndroidPdfPageImporter(context = context, dispatchers = dispatchers)
+    }
+
+    val documentExportService: DocumentExportService by lazy {
+        DocumentExportService(
+            pageRepository = documentPageRepository,
+            storageAdapter = storageAdapter,
+            pdfService = pdfService,
+            dispatchers = dispatchers
+        )
     }
 
     val ocrService: OcrService by lazy {

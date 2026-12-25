@@ -93,11 +93,6 @@ fun HomeScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground
                 )
-                Text(
-                    text = "Private, local-first document scanner",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
 
@@ -123,7 +118,7 @@ fun HomeScreen(
                 )
                 Spacer(modifier = Modifier.width(DoxivaSpacing.sm))
                 Text(
-                    text = "Search documents, OCR text, tags...",
+                    text = "Search documents, tags, issuer...",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -90,6 +90,57 @@ class LocalSearchRepositoryTest {
     }
 
     @Test
+    fun `searchMetadataOnly matches title issuer category tags custom fields and dates only`() = runTest {
+        val docDao = FakeSearchDocDao()
+        val metaDao = FakeSearchMetaDao()
+        val folderDao = FakeSearchFolderDao()
+        val groupDao = FakeSearchGroupDao()
+        val indexDao = FakeSearchIndexDao()
+        val repo = LocalSearchRepository(indexDao, docDao, metaDao, folderDao, groupDao)
+
+        val dateFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        val docDateMs = dateFmt.parse("2026-11-02")!!.time
+
+        docDao.upsert(
+            DocumentEntity(
+                id = "d_meta",
+                title = "Health Insurance Policy",
+                category = "Insurance",
+                tags = listOf("health", "renewal"),
+                documentDate = docDateMs,
+                createdAt = docDateMs,
+                updatedAt = docDateMs
+            )
+        )
+        metaDao.upsertStructured(
+            DocumentStructuredMetadataEntity(
+                documentId = "d_meta",
+                issuer = "Star Health",
+                ocrText = "uniquebodytokenxyz",
+                updatedAt = docDateMs
+            )
+        )
+        metaDao.upsertCustomFields(
+            listOf(DocumentMetadataEntity("m_meta", "d_meta", "Policy ID", "SH-88421", "TEXT", docDateMs))
+        )
+
+        // Blank query returns empty
+        assertEquals(0, (repo.searchMetadataOnly("   ") as AppResult.Success).data.size)
+        // Zero-result non-empty query returns empty
+        assertEquals(0, (repo.searchMetadataOnly("no_such_value_zzz") as AppResult.Success).data.size)
+        // Raw OCR body text is NOT matched by metadata-only search
+        assertEquals(0, (repo.searchMetadataOnly("uniquebodytokenxyz") as AppResult.Success).data.size)
+
+        // Matches each metadata field
+        assertEquals(1, (repo.searchMetadataOnly("Health Insurance") as AppResult.Success).data.size)
+        assertEquals(1, (repo.searchMetadataOnly("Star Health") as AppResult.Success).data.size)
+        assertEquals(1, (repo.searchMetadataOnly("Insurance") as AppResult.Success).data.size)
+        assertEquals(1, (repo.searchMetadataOnly("renewal") as AppResult.Success).data.size)
+        assertEquals(1, (repo.searchMetadataOnly("SH-88421") as AppResult.Success).data.size)
+        assertEquals(1, (repo.searchMetadataOnly("2026-11-02") as AppResult.Success).data.size)
+    }
+
+    @Test
     fun `rebuildIndex handles large document collection efficiently`() = runTest {
         val docDao = FakeSearchDocDao()
         val metaDao = FakeSearchMetaDao()

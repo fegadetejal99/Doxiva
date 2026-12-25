@@ -17,6 +17,10 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    base {
+        archivesName.set("Doxiva-v${defaultConfig.versionName}")
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true

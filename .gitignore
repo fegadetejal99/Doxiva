@@ -19,3 +19,4 @@ secrets.properties
 captures/
 .navigation/
 output/
+dist/

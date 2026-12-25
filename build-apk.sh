@@ -51,11 +51,22 @@ esac
 echo "Running Gradle tasks: ${TASKS[*]}"
 ./gradlew "${TASKS[@]}"
 
+DIST_DIR="$SCRIPT_DIR/dist"
+mkdir -p "$DIST_DIR"
+
 echo ""
-echo "Build complete. Generated APK(s):"
+echo "Build complete. Generated APK(s) in $DIST_DIR:"
 if [[ "$BUILD_TYPE" == "debug" || "$BUILD_TYPE" == "all" ]]; then
-    echo "  Debug:   $SCRIPT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+    for apk in "$SCRIPT_DIR/app/build/outputs/apk/debug/"*.apk; do
+        [[ -e "$apk" ]] || continue
+        cp -f "$apk" "$DIST_DIR/"
+        echo "  Debug:   $DIST_DIR/$(basename "$apk")"
+    done
 fi
 if [[ "$BUILD_TYPE" == "release" || "$BUILD_TYPE" == "all" ]]; then
-    echo "  Release: $SCRIPT_DIR/app/build/outputs/apk/release/app-release-unsigned.apk"
+    for apk in "$SCRIPT_DIR/app/build/outputs/apk/release/"*.apk; do
+        [[ -e "$apk" ]] || continue
+        cp -f "$apk" "$DIST_DIR/"
+        echo "  Release: $DIST_DIR/$(basename "$apk")"
+    done
 fi

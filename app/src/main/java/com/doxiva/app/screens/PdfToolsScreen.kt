@@ -160,6 +160,19 @@ fun PdfToolsScreen(
     val sigHeight = (sigWidth * 0.42f).coerceIn(0.06f, 0.28f)
     var previewBoxSize by remember { mutableStateOf(IntSize.Zero) }
 
+    // Interactive note/annotation placement state (normalized 0..1)
+    var pendingNoteType by remember { mutableStateOf<PdfAnnotationType?>(null) }
+    var pendingNoteText by remember { mutableStateOf("") }
+    var pendingNotePageIndex by remember { mutableIntStateOf(0) }
+    var noteX by remember { mutableFloatStateOf(0.18f) }
+    var noteY by remember { mutableFloatStateOf(0.22f) }
+    var noteWidth by remember { mutableFloatStateOf(0.45f) }
+    val noteHeight = when (pendingNoteType) {
+        PdfAnnotationType.HIGHLIGHT -> 0.045f
+        PdfAnnotationType.UNDERLINE -> 0.025f
+        else -> 0.055f
+    }
+
     // Initial PDF generation from document pages if documentId is passed
     LaunchedEffect(documentId) {
         if (documentId == null) return@LaunchedEffect
@@ -506,8 +519,7 @@ fun PdfToolsScreen(
                                     width = with(androidx.compose.ui.platform.LocalDensity.current) { pxW.toDp() },
                                     height = with(androidx.compose.ui.platform.LocalDensity.current) { pxH.toDp() }
                                 )
-                                .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
-                                .background(Color.White.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                                .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.75f), RoundedCornerShape(6.dp))
                                 .pointerInput(previewBoxSize, sigWidth, sigHeight) {
                                     detectDragGestures { change, dragAmount ->
                                         change.consume()
@@ -524,6 +536,67 @@ fun PdfToolsScreen(
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize().padding(2.dp)
                             )
+                        }
+                    }
+
+                    // Draggable note / highlight / underline overlay
+                    val activeNoteType = pendingNoteType
+                    if (activeNoteType != null &&
+                        pendingNotePageIndex == currentPageIndex &&
+                        previewBoxSize.width > 0 &&
+                        previewBoxSize.height > 0
+                    ) {
+                        val boxW = previewBoxSize.width.toFloat()
+                        val boxH = previewBoxSize.height.toFloat()
+                        val pxW = (noteWidth * boxW).roundToInt().coerceAtLeast(64)
+                        val pxH = (noteHeight * boxH).roundToInt().coerceAtLeast(20)
+                        val pxX = (noteX * boxW).roundToInt().coerceIn(0, (boxW - pxW).roundToInt().coerceAtLeast(0))
+                        val pxY = (noteY * boxH).roundToInt().coerceIn(0, (boxH - pxH).roundToInt().coerceAtLeast(0))
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset { IntOffset(pxX, pxY) }
+                                .size(
+                                    width = with(androidx.compose.ui.platform.LocalDensity.current) { pxW.toDp() },
+                                    height = with(androidx.compose.ui.platform.LocalDensity.current) { pxH.toDp() }
+                                )
+                                .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp))
+                                .background(
+                                    when (activeNoteType) {
+                                        PdfAnnotationType.HIGHLIGHT -> Color(0x73FFEB3B)
+                                        PdfAnnotationType.TEXT -> Color.White.copy(alpha = 0.88f)
+                                        PdfAnnotationType.UNDERLINE -> Color.Transparent
+                                    },
+                                    RoundedCornerShape(4.dp)
+                                )
+                                .pointerInput(previewBoxSize, noteWidth, noteHeight) {
+                                    detectDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        if (boxW > 0f && boxH > 0f) {
+                                            noteX = (noteX + dragAmount.x / boxW).coerceIn(0f, 1f - noteWidth)
+                                            noteY = (noteY + dragAmount.y / boxH).coerceIn(0f, 1f - noteHeight)
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            when (activeNoteType) {
+                                PdfAnnotationType.TEXT -> Text(
+                                    text = pendingNoteText,
+                                    color = Color(0xFF0F172A),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                )
+                                PdfAnnotationType.UNDERLINE -> Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp)
+                                        .align(Alignment.BottomCenter)
+                                        .background(Color(0xFFDC2626))
+                                )
+                                PdfAnnotationType.HIGHLIGHT -> Unit
+                            }
                         }
                     }
 
@@ -580,6 +653,74 @@ fun PdfToolsScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+            }
+
+            // Inline note placement controls when an annotation is pending on this page
+            if (pendingNoteType != null && pendingNotePageIndex == currentPageIndex) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = DoxivaSpacing.sm, vertical = DoxivaSpacing.xs)) {
+                        Text(
+                            text = "Drag ${pendingNoteType!!.name.lowercase()} on page to position",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (pendingNoteType != PdfAnnotationType.TEXT) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Width", style = MaterialTheme.typography.labelSmall)
+                                Slider(
+                                    value = noteWidth,
+                                    onValueChange = { noteWidth = it.coerceIn(0.15f, 0.88f) },
+                                    valueRange = 0.15f..0.88f,
+                                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = {
+                                pendingNoteType = null
+                                pendingNoteText = ""
+                            }) { Text("Remove") }
+                            Button(onClick = {
+                                val pdfBytes = currentPdfBytes ?: return@Button
+                                val type = pendingNoteType ?: return@Button
+                                val pdfNormY = (1f - noteY - noteHeight).coerceIn(0.02f, 0.96f)
+                                scope.launch {
+                                    isWorking = true
+                                    val res = pdfService.addAnnotationsAndSignature(
+                                        pdfBytes,
+                                        annotations = listOf(
+                                            PdfAnnotationSpec(
+                                                pageIndex = currentPageIndex,
+                                                text = pendingNoteText,
+                                                type = type,
+                                                normalizedX = noteX,
+                                                normalizedY = pdfNormY,
+                                                normalizedWidth = noteWidth,
+                                                normalizedHeight = noteHeight
+                                            )
+                                        )
+                                    )
+                                    if (res is AppResult.Success) {
+                                        currentPdfBytes = res.data
+                                        pendingNoteType = null
+                                        pendingNoteText = ""
+                                        statusMessage = "Applied ${type.name.lowercase()} to page ${currentPageIndex + 1}"
+                                    } else if (res is AppResult.Error) {
+                                        errorMessage = res.error.message
+                                    }
+                                    isWorking = false
+                                }
+                            }) { Text("Apply") }
+                        }
                     }
                 }
             }
@@ -822,43 +963,32 @@ fun PdfToolsScreen(
                         OutlinedTextField(
                             value = noteText,
                             onValueChange = { noteText = it },
-                            label = { Text("Annotation text") }
+                            label = { Text("Stamp text (e.g. PAID, Verified)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     } else {
                         Text(
-                            text = "Adds a ${selectedType.name.lowercase()} bar across the top-center of page ${currentPageIndex + 1}.",
+                            text = "Tap Place, then drag the ${selectedType.name.lowercase()} where you want on page ${currentPageIndex + 1}.",
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val bytes = currentPdfBytes
-                    showAnnotateDialog = false
-                    if (bytes != null && (selectedType != PdfAnnotationType.TEXT || noteText.isNotBlank())) {
-                        scope.launch {
-                            isWorking = true
-                            val res = pdfService.addAnnotationsAndSignature(
-                                bytes,
-                                annotations = listOf(
-                                    PdfAnnotationSpec(
-                                        pageIndex = currentPageIndex,
-                                        text = noteText,
-                                        type = selectedType
-                                    )
-                                )
-                            )
-                            if (res is AppResult.Success) {
-                                currentPdfBytes = res.data
-                                statusMessage = "Applied ${selectedType.name.lowercase()}"
-                            } else if (res is AppResult.Error) {
-                                errorMessage = res.error.message
-                            }
-                            isWorking = false
-                        }
+                TextButton(
+                    enabled = selectedType != PdfAnnotationType.TEXT || noteText.isNotBlank(),
+                    onClick = {
+                        showAnnotateDialog = false
+                        pendingNoteType = selectedType
+                        pendingNoteText = noteText.trim()
+                        pendingNotePageIndex = currentPageIndex
+                        noteX = 0.2f
+                        noteY = 0.2f
+                        noteWidth = if (selectedType == PdfAnnotationType.TEXT) 0.42f else 0.50f
+                        statusMessage = "Drag to position, then tap Apply"
                     }
-                }) { Text("Add") }
+                ) { Text("Place") }
             },
             dismissButton = {
                 TextButton(onClick = { showAnnotateDialog = false }) { Text("Cancel") }
@@ -990,20 +1120,51 @@ private fun SignaturePadDialog(
 }
 
 private fun renderStrokesToPng(strokes: List<List<Offset>>): ByteArray {
-    val bmp = Bitmap.createBitmap(600, 240, Bitmap.Config.ARGB_8888)
+    val allPoints = strokes.flatten()
+    if (allPoints.isEmpty()) {
+        val empty = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        val out = ByteArrayOutputStream()
+        empty.compress(Bitmap.CompressFormat.PNG, 100, out)
+        empty.recycle()
+        return out.toByteArray()
+    }
+
+    val minX = allPoints.minOf { it.x }
+    val maxX = allPoints.maxOf { it.x }
+    val minY = allPoints.minOf { it.y }
+    val maxY = allPoints.maxOf { it.y }
+
+    val strokeWidthPx = 8f
+    val pad = 20f
+    val contentW = (maxX - minX).coerceAtLeast(1f)
+    val contentH = (maxY - minY).coerceAtLeast(1f)
+    val rawW = contentW + pad * 2f
+    val rawH = contentH + pad * 2f
+
+    // Scale up cleanly so rendered signature stays crisp on PDF pages
+    val scale = (800f / maxOf(rawW, rawH)).coerceIn(1f, 3f)
+    val bmpW = (rawW * scale).roundToInt().coerceAtLeast(32)
+    val bmpH = (rawH * scale).roundToInt().coerceAtLeast(32)
+
+    val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+    // Explicitly transparent background
+    bmp.eraseColor(android.graphics.Color.TRANSPARENT)
+
     val canvas = AndroidCanvas(bmp)
     val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.BLACK
         style = AndroidPaint.Style.STROKE
-        strokeWidth = 6f
+        strokeWidth = strokeWidthPx * scale
         strokeCap = AndroidPaint.Cap.ROUND
         strokeJoin = AndroidPaint.Join.ROUND
     }
     strokes.forEach { pts ->
         if (pts.size > 1) {
             val path = AndroidPath().apply {
-                moveTo(pts.first().x, pts.first().y)
-                pts.drop(1).forEach { lineTo(it.x, it.y) }
+                moveTo((pts.first().x - minX + pad) * scale, (pts.first().y - minY + pad) * scale)
+                pts.drop(1).forEach {
+                    lineTo((it.x - minX + pad) * scale, (it.y - minY + pad) * scale)
+                }
             }
             canvas.drawPath(path, paint)
         }

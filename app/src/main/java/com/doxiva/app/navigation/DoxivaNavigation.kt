@@ -351,6 +351,8 @@ fun DoxivaAppShell(
                     exportService = container.documentExportService,
                     storageAdapter = container.storageAdapter,
                     managementCoordinator = container.documentManagementCoordinator,
+                    storageCoordinator = container.documentStorageCoordinator,
+                    imageProcessor = container.documentImageProcessor,
                     onBack = { navController.popBackStack() },
                     onOpenPdfTools = { id -> navController.navigate(DoxivaRoute.pdfTools(id)) }
                 )

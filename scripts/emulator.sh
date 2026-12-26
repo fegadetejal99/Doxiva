@@ -110,7 +110,7 @@ if [[ "$INSTALL_APP" == true ]]; then
   APK_PATH="$PROJECT_DIR/dist/Doxiva-v0.1.0-${VARIANT}.apk"
   if [[ "$BUILD_FIRST" == true || ! -f "$APK_PATH" ]]; then
     echo "Building $VARIANT APK..."
-    "$SCRIPT_DIR/package-apk.sh" "$VARIANT"
+    "$SCRIPT_DIR/build.sh" "$VARIANT"
   fi
   if [[ ! -f "$APK_PATH" ]]; then
     echo "Error: APK not found at $APK_PATH" >&2

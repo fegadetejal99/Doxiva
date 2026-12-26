@@ -17,7 +17,7 @@ for arg in "$@"; do
             RUN_TESTS=true
             ;;
         -h|--help)
-            echo "Usage: ./scripts/package-apk.sh [debug|release|all] [--test]"
+            echo "Usage: ./scripts/build.sh [debug|release|all] [--test]"
             echo "  debug    Build debug APK (default)"
             echo "  release  Build R8-minified release APK"
             echo "  all      Build both debug and release APKs"
@@ -26,7 +26,7 @@ for arg in "$@"; do
             ;;
         *)
             echo "Unknown argument: $arg" >&2
-            echo "Run './scripts/package-apk.sh --help' for usage." >&2
+            echo "Run './scripts/build.sh --help' for usage." >&2
             exit 1
             ;;
     esac

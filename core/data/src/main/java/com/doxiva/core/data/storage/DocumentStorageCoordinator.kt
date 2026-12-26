@@ -24,6 +24,18 @@ class DocumentStorageCoordinator(
     private val logger: AppLogger? = null
 ) {
 
+    /** Cleanup after a transaction must not turn a committed transfer into a failed one. */
+    internal suspend fun cleanupTransferFile(reference: String) {
+        try {
+            val result = storageAdapter.delete(reference)
+            if (result is AppResult.Error && result.error !is AppError.NotFound) {
+                logger?.w("DocumentStorage", "Transfer cleanup failed: ${result.error.message}")
+            }
+        } catch (e: Exception) {
+            logger?.w("DocumentStorage", "Transfer cleanup failed", e)
+        }
+    }
+
     /**
      * Persists an original page image (and optional processed image + thumbnail) via [StorageAdapter]
      * and records the resulting [DocumentPage] in the database.

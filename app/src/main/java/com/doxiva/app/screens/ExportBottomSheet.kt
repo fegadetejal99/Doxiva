@@ -76,6 +76,7 @@ fun ExportBottomSheet(
     exportService: DocumentExportService,
     defaultWatermarkEnabled: Boolean = false,
     defaultWatermarkText: String = "For verification only",
+    combinedIds: List<String>? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -109,6 +110,9 @@ fun ExportBottomSheet(
             watermarkText = if (watermarkEnabled) defaultWatermarkText.ifBlank { "For verification only" } else null
         )
     }
+
+    suspend fun renderExport() = if (combinedIds == null) exportService.export(request)
+        else exportService.exportCombined(request, combinedIds)
 
     val isPdfOutput = exportScope == ExportScope.WHOLE_DOCUMENT ||
         singlePageFormat == SinglePageExportFormat.PDF
@@ -197,45 +201,50 @@ fun ExportBottomSheet(
                 }
             }
 
-            // Segmented Scope Selector
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+            if (combinedIds != null) {
+                Text("${combinedIds.size} documents • $pageCount pages • Originals unchanged",
+                    style = MaterialTheme.typography.bodyMedium)
+            } else {
+                // Segmented Scope Selector
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    ExportScope.entries.forEach { option ->
-                        val selected = exportScope == option
-                        Surface(
-                            shape = RoundedCornerShape(9.dp),
-                            color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                            tonalElevation = if (selected) 2.dp else 0.dp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(9.dp))
-                                .clickable { exportScope = option }
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ExportScope.entries.forEach { option ->
+                            val selected = exportScope == option
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                tonalElevation = if (selected) 2.dp else 0.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickable { exportScope = option }
                             ) {
-                                Text(
-                                    text = option.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.onSurface
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Box(
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = option.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -480,7 +489,7 @@ fun ExportBottomSheet(
                         scope.launch {
                             isExporting = true
                             statusMessage = null
-                            when (val res = exportService.export(request)) {
+                            when (val res = renderExport()) {
                                 is AppResult.Success -> {
                                     pendingSaveBytes = res.data.bytes
                                     createDocumentLauncher.launch(res.data.fileName)
@@ -509,7 +518,7 @@ fun ExportBottomSheet(
                         scope.launch {
                             isExporting = true
                             statusMessage = null
-                            when (val res = exportService.export(request)) {
+                            when (val res = renderExport()) {
                                 is AppResult.Success -> {
                                     val shareResult = runCatching {
                                         val intent = withContext(Dispatchers.IO) {

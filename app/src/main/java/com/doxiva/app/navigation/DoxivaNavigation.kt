@@ -104,6 +104,7 @@ fun DoxivaAppShell(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var selectingDocuments by remember { mutableStateOf(false) }
     var isImporting by remember { mutableStateOf(false) }
 
     val navController = rememberNavController()
@@ -184,7 +185,7 @@ fun DoxivaAppShell(
 
     Scaffold(
         bottomBar = {
-            if (showTopLevelNav && !useNavigationRail) {
+            if (showTopLevelNav && !useNavigationRail && !selectingDocuments) {
                 NavigationBar {
                     topLevelDestinations.forEach { destination ->
                         val selected = currentDestination?.hierarchy?.any {
@@ -377,6 +378,7 @@ fun DoxivaAppShell(
             }
             composable(DoxivaRoute.DOCUMENTS) {
                 DocumentsScreen(
+                    onSelectionChange = { selectingDocuments = it },
                     documentRepository = container.documentRepository,
                     pageRepository = container.documentPageRepository,
                     storageAdapter = container.storageAdapter,
@@ -414,7 +416,8 @@ fun DoxivaAppShell(
                     imageProcessor = container.documentImageProcessor,
                     onBack = { navController.popBackStack() },
                     onOpenPdfTools = { id -> navController.navigate(DoxivaRoute.pdfTools(id)) },
-                    onAddPages = { id -> navController.navigate(DoxivaRoute.scan(appendDocId = id)) }
+                    onAddPages = { id -> navController.navigate(DoxivaRoute.scan(appendDocId = id)) },
+                    onOpenDocumentDetail = { docId2 -> navController.navigate(DoxivaRoute.documentDetail(docId2)) }
                 )
             }
             composable(

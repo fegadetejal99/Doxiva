@@ -55,6 +55,24 @@ class DocumentExportService(
         }
     }
 
+    /** Render in the chosen order without creating a document or changing the originals. */
+    suspend fun exportCombined(request: ExportRequest, ids: List<String>): AppResult<ExportPayload> =
+        withContext(dispatchers.io) {
+            val refs = mutableListOf<String>()
+            for (id in ids) {
+                val pages = when (val result = pageRepository.getByDocument(id)) {
+                    is AppResult.Error -> return@withContext result
+                    is AppResult.Success -> result.data.sortedBy { it.pageOrder }
+                }
+                if (pages.isEmpty()) return@withContext AppResult.Error(AppError.NotFound("Document has no pages"))
+                for (page in pages) {
+                    refs += page.processedImagePath ?: page.originalImagePath
+                        ?: return@withContext AppResult.Error(AppError.NotFound("Missing page image"))
+                }
+            }
+            exportWholeDocument(request.copy(scope = ExportScope.WHOLE_DOCUMENT), refs)
+        }
+
     private suspend fun exportSinglePage(
         request: ExportRequest,
         refs: List<String>

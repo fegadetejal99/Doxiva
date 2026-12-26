@@ -49,7 +49,7 @@ class ManualSyncEngineTest {
         val docRepo = LocalDocumentRepository(docDao)
         val pageRepo = LocalDocumentPageRepository(pageDao)
         val storageCoord = DocumentStorageCoordinator(local, docRepo, pageRepo)
-        val mgmt = DocumentManagementCoordinator(local, docRepo, pageRepo, docDao, folderDao, storageCoord)
+        val mgmt = DocumentManagementCoordinator(local, docRepo, pageRepo, docDao, folderDao, storageCoord) { it() }
 
         val engine = ManualSyncEngine(local, remote, docDao, docRepo, pageRepo, syncStatusDao, syncLogDao, mgmt)
 
@@ -80,7 +80,7 @@ class ManualSyncEngineTest {
         val docRepo = LocalDocumentRepository(docDao)
         val pageRepo = LocalDocumentPageRepository(pageDao)
         val storageCoord = DocumentStorageCoordinator(local, docRepo, pageRepo)
-        val mgmt = DocumentManagementCoordinator(local, docRepo, pageRepo, docDao, folderDao, storageCoord)
+        val mgmt = DocumentManagementCoordinator(local, docRepo, pageRepo, docDao, folderDao, storageCoord) { it() }
 
         val engine = ManualSyncEngine(local, remote, docDao, docRepo, pageRepo, syncStatusDao, syncLogDao, mgmt)
 

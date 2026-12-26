@@ -89,6 +89,8 @@ fun MoveToFolderSheet(
     folders: List<Folder>,
     onSelectFolder: (String?) -> Unit,
     onCreateAndMove: ((String) -> Unit)? = null,
+    creatingDocument: Boolean = false,
+    heading: String? = null,
     onDismiss: () -> Unit
 ) {
     val tree = remember(folders) { buildOrderedFolderTree(folders) }
@@ -109,7 +111,7 @@ fun MoveToFolderSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Move to Folder",
+                        text = heading ?: if (creatingDocument) "Save to Folder" else "Move to Folder",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -134,7 +136,7 @@ fun MoveToFolderSheet(
                 }
             }
 
-            if (currentFolderId != null) {
+            if (creatingDocument || currentFolderId != null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -158,7 +160,7 @@ fun MoveToFolderSheet(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Remove from folder",
+                                text = if (creatingDocument) "Docs" else "Remove from folder",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium
                             )
@@ -219,7 +221,7 @@ fun MoveToFolderSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable(enabled = !isCurrent) {
+                                .clickable(enabled = creatingDocument || !isCurrent) {
                                     onSelectFolder(entry.folder.id)
                                 }
                         ) {
@@ -291,7 +293,7 @@ fun MoveToFolderSheet(
                         showNewFolderDialog = false
                         onCreateAndMove(trimmed)
                     }
-                ) { Text("Create & Move") }
+                ) { Text(if (creatingDocument) "Create & Save" else "Create & Move") }
             },
             dismissButton = {
                 TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") }

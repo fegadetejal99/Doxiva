@@ -10,6 +10,10 @@ import com.doxiva.core.model.DocumentPage
 import com.doxiva.core.model.SyncStatus
 import com.doxiva.core.storage.DocumentStorageLayout
 import com.doxiva.core.storage.StorageAdapter
+import com.doxiva.core.model.Document
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -24,12 +28,135 @@ class DocumentManagementCoordinator(
     private val pageRepository: DocumentPageRepository,
     private val documentDao: DocumentDao,
     private val folderDao: FolderDao,
-    private val storageCoordinator: DocumentStorageCoordinator
+    private val storageCoordinator: DocumentStorageCoordinator,
+    private val transaction: suspend (suspend () -> Unit) -> Unit
 ) {
+
+    // Room rolls back only when an exception escapes the transaction.
+    private class TransferFailure(val error: AppError) : Exception(error.message)
+
+    private fun <T> AppResult<T>.checked(): T = when (this) {
+        is AppResult.Success -> data
+        is AppResult.Error -> throw TransferFailure(error)
+    }
+
+    /** Merge in selection order, or extract specific pages in their original order. */
+    suspend fun combinePages(
+        sourceIds: List<String>,
+        title: String,
+        folderId: String?,
+        pageIds: Set<String>? = null,
+        removeFromOriginal: Boolean = false,
+        trashOriginals: Boolean = false
+    ): AppResult<String> {
+        if (sourceIds.distinct().size != sourceIds.size ||
+            (pageIds == null && (sourceIds.size < 2 || removeFromOriginal)) ||
+            (pageIds != null && (sourceIds.size != 1 || pageIds.isEmpty() || trashOriginals))
+        ) return AppResult.Error(AppError.Validation("Invalid document or page selection"))
+
+        val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        var committed = false
+        try {
+            val sources = sourceIds.associateWith { sourceId ->
+                val pages = pageRepository.getByDocument(sourceId).checked().sortedBy { it.pageOrder }
+                if (pages.isEmpty()) return AppResult.Error(AppError.NotFound("Source document has no pages"))
+                pages
+            }
+            val all = sources.values.flatten()
+            val selected = all.filter { pageIds == null || it.id in pageIds }
+            if (pageIds != null && selected.size != pageIds.size) {
+                return AppResult.Error(AppError.Validation("Page selection changed. Select pages again."))
+            }
+            val remaining = all.filterNot { pageIds != null && it.id in pageIds }
+            if (removeFromOriginal && remaining.isEmpty()) {
+                return AppResult.Error(AppError.Validation("Keep at least one page in the original"))
+            }
+
+            // Stage files before publishing any rows. Keep the original and edit settings intact.
+            val copies = selected.mapIndexed { index, page ->
+                val newId = UUID.randomUUID().toString()
+                val original = page.originalImagePath?.let { ref ->
+                    val dest = DocumentStorageLayout.originalPageRef(id, newId, ref.substringAfterLast('.', "jpg"))
+                    storageAdapter.copy(ref, dest, overwrite = false).checked()
+                    dest
+                }
+                val processed = page.processedImagePath?.let { ref ->
+                    val dest = DocumentStorageLayout.processedPageRef(id, newId, ref.substringAfterLast('.', "jpg"))
+                    storageAdapter.copy(ref, dest, overwrite = false).checked()
+                    dest
+                }
+                if (original == null && processed == null) {
+                    throw TransferFailure(AppError.NotFound("Missing page image"))
+                }
+                val thumb = DocumentStorageLayout.pageThumbnailRef(page.documentId, page.id)
+                if ((storageAdapter.exists(thumb) as? AppResult.Success)?.data == true) {
+                    storageAdapter.copy(thumb, DocumentStorageLayout.pageThumbnailRef(id, newId), overwrite = false)
+                }
+                page.copy(id = newId, documentId = id, pageOrder = index + 1,
+                    originalImagePath = original, processedImagePath = processed,
+                    storageProvider = storageAdapter.provider, createdAt = now)
+            }
+            val destination = Document(
+                id = id, title = title, documentType = "scan", folderId = folderId,
+                createdAt = now, updatedAt = now, pageCount = copies.size,
+                storageReference = DocumentStorageLayout.documentRoot(id)
+            )
+            // Cancellation between commit and cleanup must never remove committed files.
+            withContext(NonCancellable) {
+                transaction {
+                    documentRepository.save(destination).checked()
+                    pageRepository.savePages(id, copies).checked()
+                    if (trashOriginals) {
+                        for ((sourceId, snapshot) in sources) {
+                            val current = pageRepository.getByDocument(sourceId).checked().sortedBy { it.pageOrder }
+                            if (current != snapshot) {
+                                throw TransferFailure(AppError.Validation("Source pages changed. Please retry."))
+                            }
+                        }
+                        trashDocuments(sourceIds)
+                    }
+                    if (removeFromOriginal) {
+                        val sourceId = sourceIds.single()
+                        val doc = documentRepository.getById(sourceId).checked()
+                        if (pageRepository.getByDocument(sourceId).checked().sortedBy { it.pageOrder } != all) {
+                            throw TransferFailure(AppError.Validation("Source pages changed. Please retry."))
+                        }
+                        selected.forEach { pageRepository.deletePage(it.id).checked() }
+                        val reordered = remaining.mapIndexed { i, page -> page.copy(pageOrder = i + 1) }
+                        pageRepository.savePages(sourceId, reordered).checked()
+                        documentRepository.save(doc.copy(pageCount = reordered.size, updatedAt = now)).checked()
+                    }
+                }
+                committed = true
+                if (removeFromOriginal) {
+                    val retained = remaining.flatMap { listOfNotNull(it.originalImagePath, it.processedImagePath) }.toSet()
+                    for (page in selected) {
+                        val root = DocumentStorageLayout.documentRoot(page.documentId) + "/"
+                        val refs = listOfNotNull(page.originalImagePath, page.processedImagePath,
+                            DocumentStorageLayout.pageThumbnailRef(page.documentId, page.id))
+                        refs.filter { it.startsWith(root) && it !in retained }.forEach { storageCoordinator.cleanupTransferFile(it) }
+                    }
+                }
+            }
+            return AppResult.Success(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: TransferFailure) {
+            return AppResult.Error(e.error)
+        } catch (e: Exception) {
+            return AppResult.Error(AppError.Unknown("Cannot combine pages", e))
+        } finally {
+            if (!committed) withContext(NonCancellable) {
+                storageCoordinator.cleanupTransferFile(DocumentStorageLayout.documentRoot(id))
+            }
+        }
+    }
 
     suspend fun copyDocument(
         sourceDocumentId: String,
-        targetFolderId: String? = null
+        targetFolderId: String? = null,
+        useSourceFolder: Boolean = targetFolderId == null
     ): AppResult<String> {
         val docRes = documentRepository.getById(sourceDocumentId)
         if (docRes is AppResult.Error) return docRes
@@ -44,7 +171,7 @@ class DocumentManagementCoordinator(
         val newDoc = sourceDoc.copy(
             id = newDocId,
             title = "${sourceDoc.title} (Copy)",
-            folderId = targetFolderId ?: sourceDoc.folderId,
+            folderId = if (useSourceFolder) sourceDoc.folderId else targetFolderId,
             createdAt = now,
             updatedAt = now,
             storageReference = DocumentStorageLayout.documentRoot(newDocId),
@@ -107,20 +234,27 @@ class DocumentManagementCoordinator(
         return AppResult.Success(newDocId)
     }
 
-    suspend fun bulkMoveDocuments(documentIds: Set<String>, targetFolderId: String?): AppResult<Unit> {
-        for (id in documentIds) {
-            val res = documentRepository.moveToFolder(id, targetFolderId)
-            if (res is AppResult.Error) return res
+    suspend fun bulkMoveDocuments(documentIds: Set<String>, targetFolderId: String?): AppResult<Unit> =
+        updateDocuments {
+            documentIds.forEach { documentRepository.moveToFolder(it, targetFolderId).checked() }
         }
-        return AppResult.Success(Unit)
+
+    private suspend fun trashDocuments(ids: Collection<String>) {
+        ids.forEach { documentRepository.softDelete(it).checked() }
     }
 
-    suspend fun bulkSoftDeleteDocuments(documentIds: Set<String>): AppResult<Unit> {
-        for (id in documentIds) {
-            val res = documentRepository.softDelete(id)
-            if (res is AppResult.Error) return res
-        }
-        return AppResult.Success(Unit)
+    suspend fun bulkSoftDeleteDocuments(documentIds: Set<String>): AppResult<Unit> =
+        updateDocuments { trashDocuments(documentIds) }
+
+    private suspend fun updateDocuments(block: suspend () -> Unit): AppResult<Unit> = try {
+        transaction(block)
+        AppResult.Success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: TransferFailure) {
+        AppResult.Error(e.error)
+    } catch (e: Exception) {
+        AppResult.Error(AppError.Database("Could not update documents", e))
     }
 
     /**

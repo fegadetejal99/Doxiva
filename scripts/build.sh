@@ -53,6 +53,7 @@ echo "Running Gradle tasks: ${TASKS[*]}"
 ./gradlew "${TASKS[@]}"
 
 DIST_DIR="$PROJECT_DIR/dist"
+SHARE_DIR="${DOXIVA_SHARE_DIR:-$HOME/Public/shared}"
 mkdir -p "$DIST_DIR"
 
 echo ""
@@ -62,6 +63,10 @@ if [[ "$BUILD_TYPE" == "debug" || "$BUILD_TYPE" == "all" ]]; then
         [[ -e "$apk" ]] || continue
         cp -f "$apk" "$DIST_DIR/"
         echo "  Debug:   $DIST_DIR/$(basename "$apk")"
+        if [[ -d "$SHARE_DIR" && -w "$SHARE_DIR" ]]; then
+            cp -f "$apk" "$SHARE_DIR/"
+            echo "  Shared:  $SHARE_DIR/$(basename "$apk")"
+        fi
     done
 fi
 if [[ "$BUILD_TYPE" == "release" || "$BUILD_TYPE" == "all" ]]; then
@@ -69,5 +74,9 @@ if [[ "$BUILD_TYPE" == "release" || "$BUILD_TYPE" == "all" ]]; then
         [[ -e "$apk" ]] || continue
         cp -f "$apk" "$DIST_DIR/"
         echo "  Release: $DIST_DIR/$(basename "$apk")"
+        if [[ -d "$SHARE_DIR" && -w "$SHARE_DIR" ]]; then
+            cp -f "$apk" "$SHARE_DIR/"
+            echo "  Shared:  $SHARE_DIR/$(basename "$apk")"
+        fi
     done
 fi

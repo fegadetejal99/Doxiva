@@ -87,9 +87,13 @@ interface UserPreferencesRepository {
     val autoSyncEnabled: Flow<Boolean>
     val viewDensity: Flow<ViewDensity>
     val groupingMode: Flow<DocumentGroupingMode>
+    val watermarkOnShareEnabled: Flow<Boolean>
+    val watermarkText: Flow<String>
     suspend fun setOnboardingCompleted(completed: Boolean)
     suspend fun setThemeMode(mode: ThemeMode)
     suspend fun setAutoSyncEnabled(enabled: Boolean)
     suspend fun setViewDensity(density: ViewDensity)
     suspend fun setGroupingMode(mode: DocumentGroupingMode)
+    suspend fun setWatermarkOnShareEnabled(enabled: Boolean)
+    suspend fun setWatermarkText(text: String)
 }

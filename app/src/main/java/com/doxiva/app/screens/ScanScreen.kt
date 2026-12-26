@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -157,10 +159,35 @@ fun ScanScreen(
     var isAppending by remember { mutableStateOf(false) }
     var isCapturing by remember { mutableStateOf(false) }
     var isIdCardMode by remember { mutableStateOf(false) }
+    var idCardLayout by remember { mutableStateOf(IdCardLayout.STACKED_VERTICAL) }
     var idCardFrontFile by remember { mutableStateOf<File?>(null) }
+    var idCardPendingPair by remember { mutableStateOf<Pair<File, File>?>(null) }
     var idCardEditingDraft by remember { mutableStateOf<CapturedPageDraft?>(null) }
     var idCardEditingIsBack by remember { mutableStateOf(false) }
     var isProcessingIdCard by remember { mutableStateOf(false) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+
+    val requestClose: () -> Unit = {
+        if (state.pages.isNotEmpty() || idCardFrontFile != null) {
+            showDiscardConfirm = true
+        } else {
+            onClose()
+        }
+    }
+
+    BackHandler {
+        when {
+            idCardPendingPair != null -> {
+                idCardPendingPair?.first?.delete()
+                idCardPendingPair?.second?.delete()
+                idCardPendingPair = null
+            }
+            idCardEditingDraft != null -> idCardEditingDraft = null
+            editingPageId != null -> editingPageId = null
+            step == CaptureStep.REVIEW && retakingPageId == null -> step = CaptureStep.CAMERA
+            else -> requestClose()
+        }
+    }
 
     val sessionCacheDir = remember(context) {
         File(context.cacheDir, "scan_session").apply { mkdirs() }
@@ -272,7 +299,7 @@ fun ScanScreen(
                         if (step == CaptureStep.REVIEW && retakingPageId == null) {
                             step = CaptureStep.CAMERA
                         } else {
-                            onClose()
+                            requestClose()
                         }
                     }) {
                         Icon(
@@ -478,24 +505,9 @@ fun ScanScreen(
                     idCardFrontFile = null
                     isIdCardMode = false
                     if (front != null) {
-                        val combined = combineIdCardFrontBack(front, sideFile, sessionCacheDir)
-                        front.delete()
-                        sideFile.delete()
-                        if (combined != null) {
-                            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                            if (sessionManager.state.value.title.isBlank()) {
-                                sessionManager.setTitle("ID Card $today")
-                            }
-                            sessionManager.addPage(
-                                CapturedPageDraft(
-                                    sourceUri = Uri.fromFile(combined).toString(),
-                                    extension = "jpg"
-                                )
-                            )
-                            step = CaptureStep.REVIEW
-                        } else {
-                            cameraError = "Failed to combine ID card sides"
-                        }
+                        // Show post-scan layout picker so user can preview & switch
+                        // Top / Bottom, Side by Side, or 2 Pages (and swap sides) before saving.
+                        idCardPendingPair = Pair(front, sideFile)
                     } else {
                         sideFile.delete()
                     }
@@ -511,6 +523,63 @@ fun ScanScreen(
             onApplyToPage = handleIdCardApply,
             onApplyToAll = handleIdCardApply,
             onDismiss = { idCardEditingDraft = null }
+        )
+    }
+
+    val pendingPair = idCardPendingPair
+    if (pendingPair != null) {
+        IdCardLayoutPreviewDialog(
+            frontFile = pendingPair.first,
+            backFile = pendingPair.second,
+            layout = idCardLayout,
+            cacheDir = sessionCacheDir,
+            onLayoutChange = { idCardLayout = it },
+            onSwapSides = { idCardPendingPair = Pair(pendingPair.second, pendingPair.first) },
+            onConfirm = { chosenLayout, frontRot, backRot ->
+                val front = pendingPair.first
+                val back = pendingPair.second
+                idCardPendingPair = null
+                scope.launch {
+                    isProcessingIdCard = true
+                    val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                    if (sessionManager.state.value.title.isBlank()) {
+                        sessionManager.setTitle("ID Card $today")
+                    }
+                    if (chosenLayout == IdCardLayout.SEPARATE_PAGES) {
+                        val finalFront = rotateFileIfNeeded(front, frontRot, sessionCacheDir)
+                        val finalBack = rotateFileIfNeeded(back, backRot, sessionCacheDir)
+                        sessionManager.addPage(
+                            CapturedPageDraft(sourceUri = Uri.fromFile(finalFront).toString(), extension = "jpg")
+                        )
+                        sessionManager.addPage(
+                            CapturedPageDraft(sourceUri = Uri.fromFile(finalBack).toString(), extension = "jpg")
+                        )
+                        step = CaptureStep.REVIEW
+                    } else {
+                        val combined = combineIdCardFrontBack(
+                            front, back, sessionCacheDir, chosenLayout,
+                            frontRotationDegrees = frontRot,
+                            backRotationDegrees = backRot
+                        )
+                        front.delete()
+                        back.delete()
+                        if (combined != null) {
+                            sessionManager.addPage(
+                                CapturedPageDraft(sourceUri = Uri.fromFile(combined).toString(), extension = "jpg")
+                            )
+                            step = CaptureStep.REVIEW
+                        } else {
+                            cameraError = "Failed to combine ID card sides"
+                        }
+                    }
+                    isProcessingIdCard = false
+                }
+            },
+            onDismiss = {
+                pendingPair.first.delete()
+                pendingPair.second.delete()
+                idCardPendingPair = null
+            }
         )
     }
 
@@ -548,6 +617,26 @@ fun ScanScreen(
                 }
             }
         }
+    }
+
+    if (showDiscardConfirm) {
+        val count = state.pages.size + if (idCardFrontFile != null) 1 else 0
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text("Discard unsaved scan?") },
+            text = {
+                Text("You have $count unsaved ${if (count == 1) "page" else "pages"}. Leaving now will discard them.")
+            },
+            confirmButton = {
+                FilledTonalButton(onClick = {
+                    showDiscardConfirm = false
+                    onClose()
+                }) { Text("Discard") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showDiscardConfirm = false }) { Text("Keep Editing") }
+            }
+        )
     }
 
     duplicateWarningTitles?.let { titles ->
@@ -1337,44 +1426,21 @@ private fun detectLiveQuadFromImageProxy(image: ImageProxy): DocumentQuad? {
 
     val buffer = plane.buffer
     val rowStride = plane.rowStride
-    val stepX = (w / 48).coerceAtLeast(2)
-    val stepY = (h / 48).coerceAtLeast(2)
+    val stepX = (w / 96).coerceAtLeast(2)
+    val stepY = (h / 96).coerceAtLeast(2)
     val gw = w / stepX
     val gh = h / stepY
     if (gw < 16 || gh < 16) return null
 
-    val colEnergy = LongArray(gw)
-    val rowEnergy = LongArray(gh)
-    for (gy in 1 until gh - 1) {
-        val y = gy * stepY
-        for (gx in 1 until gw - 1) {
-            val x = gx * stepX
-            val c = buffer.get(y * rowStride + x).toInt() and 0xFF
-            val r = buffer.get(y * rowStride + (x + stepX)).toInt() and 0xFF
-            val d = buffer.get((y + stepY) * rowStride + x).toInt() and 0xFF
-            val mag = abs(c - r) + abs(c - d)
-            if (mag > 22) {
-                colEnergy[gx] += mag.toLong()
-                rowEnergy[gy] += mag.toLong()
-            }
+    val luma = IntArray(gw * gh)
+    for (gy in 0 until gh) {
+        val yOffset = gy * stepY * rowStride
+        val dRow = gy * gw
+        for (gx in 0 until gw) {
+            luma[dRow + gx] = buffer.get(yOffset + gx * stepX).toInt() and 0xFF
         }
     }
-
-    val left = (colEnergy.slice(1..gw / 3).withIndex().maxByOrNull { it.value }?.index?.plus(1)?.toFloat()?.div(gw) ?: 0.08f)
-        .coerceIn(0.04f, 0.35f)
-    val right = (colEnergy.slice((2 * gw) / 3 until gw - 1).withIndex().maxByOrNull { it.value }?.index?.plus((2 * gw) / 3)?.toFloat()?.div(gw) ?: 0.92f)
-        .coerceIn(0.65f, 0.96f)
-    val top = (rowEnergy.slice(1..gh / 3).withIndex().maxByOrNull { it.value }?.index?.plus(1)?.toFloat()?.div(gh) ?: 0.08f)
-        .coerceIn(0.04f, 0.35f)
-    val bottom = (rowEnergy.slice((2 * gh) / 3 until gh - 1).withIndex().maxByOrNull { it.value }?.index?.plus((2 * gh) / 3)?.toFloat()?.div(gh) ?: 0.92f)
-        .coerceIn(0.65f, 0.96f)
-
-    return DocumentQuad(
-        topLeft = NormalizedPoint(left, top),
-        topRight = NormalizedPoint(right, top),
-        bottomRight = NormalizedPoint(right, bottom),
-        bottomLeft = NormalizedPoint(left, bottom)
-    )
+    return com.doxiva.core.data.processing.DocumentQuadDetector.detectFromLuma(luma, gw, gh)
 }
 
 private fun isQuadStable(a: DocumentQuad, b: DocumentQuad, tolerance: Float = 0.03f): Boolean =
@@ -1383,22 +1449,310 @@ private fun isQuadStable(a: DocumentQuad, b: DocumentQuad, tolerance: Float = 0.
         abs(a.bottomRight.x - b.bottomRight.x) < tolerance &&
         abs(a.bottomRight.y - b.bottomRight.y) < tolerance
 
+private enum class IdCardLayout(val label: String) {
+    STACKED_VERTICAL("Top / Bottom"),
+    SIDE_BY_SIDE("Side by Side"),
+    SEPARATE_PAGES("2 Pages")
+}
+
+@Composable
+private fun IdCardLayoutPreviewDialog(
+    frontFile: File,
+    backFile: File,
+    layout: IdCardLayout,
+    cacheDir: File,
+    onLayoutChange: (IdCardLayout) -> Unit,
+    onSwapSides: () -> Unit,
+    onConfirm: (IdCardLayout, Int, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    // Store rotation per card file path so tapping Swap keeps each card's rotated orientation intact.
+    val rotationByPath = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+    val frontRotation = rotationByPath[frontFile.absolutePath] ?: 0
+    val backRotation = rotationByPath[backFile.absolutePath] ?: 0
+    val rotateFront: () -> Unit = {
+        rotationByPath[frontFile.absolutePath] = (frontRotation + 90) % 360
+    }
+    val rotateBack: () -> Unit = {
+        rotationByPath[backFile.absolutePath] = (backRotation + 90) % 360
+    }
+
+    val previewBmp by produceState<Bitmap?>(
+        initialValue = null,
+        frontFile,
+        backFile,
+        layout,
+        frontRotation,
+        backRotation
+    ) {
+        value = withContext(Dispatchers.Default) {
+            if (layout == IdCardLayout.SEPARATE_PAGES) {
+                null
+            } else {
+                val tmp = combineIdCardFrontBack(
+                    frontFile, backFile, cacheDir, layout,
+                    frontRotationDegrees = frontRotation,
+                    backRotationDegrees = backRotation
+                )
+                val bmp = tmp?.let {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    BitmapFactory.decodeFile(it.absolutePath, opts)
+                }
+                tmp?.delete()
+                bmp
+            }
+        }
+    }
+
+    val frontThumb by produceState<Bitmap?>(initialValue = null, frontFile, frontRotation) {
+        value = withContext(Dispatchers.Default) {
+            val raw = BitmapFactory.decodeFile(frontFile.absolutePath, BitmapFactory.Options().apply { inSampleSize = 2 })
+            rotateBitmapIfNeeded(raw, frontRotation)
+        }
+    }
+    val backThumb by produceState<Bitmap?>(initialValue = null, backFile, backRotation) {
+        value = withContext(Dispatchers.Default) {
+            val raw = BitmapFactory.decodeFile(backFile.absolutePath, BitmapFactory.Options().apply { inSampleSize = 2 })
+            rotateBitmapIfNeeded(raw, backRotation)
+        }
+    }
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            shape = RoundedCornerShape(18.dp),
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("ID Card Layout", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Tap a card to rotate 90°",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    androidx.compose.material3.TextButton(onClick = onSwapSides) {
+                        Text("Swap")
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp)
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (layout == IdCardLayout.SEPARATE_PAGES) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(onClick = rotateFront),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                frontThumb?.let { bmp ->
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Page 1 — tap to rotate",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(220.dp)
+                                            .background(Color.White, RoundedCornerShape(6.dp))
+                                            .padding(4.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text("Page 1", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(onClick = rotateBack),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                backThumb?.let { bmp ->
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Page 2 — tap to rotate",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(220.dp)
+                                            .background(Color.White, RoundedCornerShape(6.dp))
+                                            .padding(4.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text("Page 2", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    } else {
+                        val bmp = previewBmp
+                        if (bmp != null) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "ID Card layout preview — tap a card to rotate",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.White, RoundedCornerShape(6.dp))
+                                )
+                                // Transparent hit regions matching each card slot so tapping rotates that card 90°
+                                if (layout == IdCardLayout.SIDE_BY_SIDE) {
+                                    Row(modifier = Modifier.fillMaxSize()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                                .clickable(onClick = rotateFront)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                                .clickable(onClick = rotateBack)
+                                        )
+                                    }
+                                } else {
+                                    Column(modifier = Modifier.fillMaxSize()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth()
+                                                .clickable(onClick = rotateFront)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth()
+                                                .clickable(onClick = rotateBack)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            CircularProgressIndicator()
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IdCardLayout.entries.forEach { option ->
+                        val selected = layout == option
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onLayoutChange(option) }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = option.label,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = { onConfirm(layout, frontRotation, backRotation) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Done")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun rotateBitmapIfNeeded(bmp: Bitmap?, degrees: Int): Bitmap? {
+    if (bmp == null) return null
+    val norm = ((degrees % 360) + 360) % 360
+    if (norm == 0) return bmp
+    val m = android.graphics.Matrix().apply { postRotate(norm.toFloat()) }
+    val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+    if (rotated !== bmp) bmp.recycle()
+    return rotated
+}
+
+private suspend fun rotateFileIfNeeded(file: File, degrees: Int, outputDir: File): File =
+    withContext(Dispatchers.Default) {
+        val norm = ((degrees % 360) + 360) % 360
+        if (norm == 0) return@withContext file
+        val raw = BitmapFactory.decodeFile(file.absolutePath) ?: return@withContext file
+        val rotated = rotateBitmapIfNeeded(raw, norm) ?: return@withContext file
+        val outFile = File(outputDir, "id_side_rot_${UUID.randomUUID()}.jpg")
+        outFile.outputStream().use { rotated.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        rotated.recycle()
+        file.delete()
+        outFile
+    }
+
 /**
- * Composites front and back ID card photos cleanly onto a single A4 white canvas (1240 x 1754).
+ * Composites front and back ID card photos cleanly onto a single A4 white canvas.
+ * - [IdCardLayout.STACKED_VERTICAL]: Portrait A4 (1240 x 1754), front on top & back on bottom.
+ * - [IdCardLayout.SIDE_BY_SIDE]: Landscape A4 (1754 x 1240), front on left & back on right.
  */
 private suspend fun combineIdCardFrontBack(
     frontFile: File,
     backFile: File,
-    outputDir: File
+    outputDir: File,
+    layout: IdCardLayout = IdCardLayout.STACKED_VERTICAL,
+    frontRotationDegrees: Int = 0,
+    backRotationDegrees: Int = 0
 ): File? = withContext(Dispatchers.Default) {
     runCatching {
-        val a4W = 1240
-        val a4H = 1754
-        val marginX = 110
-        val marginY = 120
-        val gap = 90
-        val slotW = a4W - marginX * 2
-        val slotH = (a4H - marginY * 2 - gap) / 2
+        val isSideBySide = layout == IdCardLayout.SIDE_BY_SIDE
+        val a4W = if (isSideBySide) 1754 else 1240
+        val a4H = if (isSideBySide) 1240 else 1754
+        val marginX = if (isSideBySide) 90 else 110
+        val marginY = if (isSideBySide) 110 else 120
+        val gap = 70
+        val slotW = if (isSideBySide) (a4W - marginX * 2 - gap) / 2 else a4W - marginX * 2
+        val slotH = if (isSideBySide) a4H - marginY * 2 else (a4H - marginY * 2 - gap) / 2
 
         val decodeFitted: (File) -> Bitmap? = decode@{ file ->
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1429,8 +1783,10 @@ private suspend fun combineIdCardFrontBack(
             }
         }
 
-        val frontBmp = decodeFitted(frontFile) ?: return@runCatching null
-        val backBmp = decodeFitted(backFile) ?: run { frontBmp.recycle(); return@runCatching null }
+        val frontBmp = decodeFitted(frontFile)?.let { rotateBitmapIfNeeded(it, frontRotationDegrees) }
+            ?: return@runCatching null
+        val backBmp = decodeFitted(backFile)?.let { rotateBitmapIfNeeded(it, backRotationDegrees) }
+            ?: run { frontBmp.recycle(); return@runCatching null }
 
         val result = Bitmap.createBitmap(a4W, a4H, Bitmap.Config.ARGB_8888)
         result.eraseColor(android.graphics.Color.WHITE)
@@ -1442,25 +1798,30 @@ private suspend fun combineIdCardFrontBack(
             strokeWidth = 3f
         }
 
-        fun drawCentered(bmp: Bitmap, slotTop: Int) {
+        fun drawCentered(bmp: Bitmap, slotLeft: Int, slotTop: Int) {
             val scale = minOf(slotW.toFloat() / bmp.width, slotH.toFloat() / bmp.height)
             val drawW = (bmp.width * scale).toInt().coerceAtLeast(1)
             val drawH = (bmp.height * scale).toInt().coerceAtLeast(1)
-            val left = (a4W - drawW) / 2
+            val left = slotLeft + (slotW - drawW) / 2
             val top = slotTop + (slotH - drawH) / 2
             val dst = android.graphics.Rect(left, top, left + drawW, top + drawH)
             canvas.drawBitmap(bmp, null, dst, paint)
             canvas.drawRect(dst, borderPaint)
         }
 
-        drawCentered(frontBmp, marginY)
-        drawCentered(backBmp, marginY + slotH + gap)
+        if (isSideBySide) {
+            drawCentered(frontBmp, marginX, marginY)
+            drawCentered(backBmp, marginX + slotW + gap, marginY)
+        } else {
+            drawCentered(frontBmp, marginX, marginY)
+            drawCentered(backBmp, marginX, marginY + slotH + gap)
+        }
 
         frontBmp.recycle()
         backBmp.recycle()
 
         val outFile = File(outputDir, "id_card_${UUID.randomUUID()}.jpg")
-        outFile.outputStream().use { result.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        outFile.outputStream().use { result.compress(Bitmap.CompressFormat.JPEG, 95, it) }
         result.recycle()
         outFile
     }.getOrNull()

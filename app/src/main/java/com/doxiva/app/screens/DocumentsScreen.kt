@@ -3,6 +3,7 @@ package com.doxiva.app.screens
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -267,6 +268,17 @@ fun DocumentsScreen(
     LaunchedEffect(isSearchActive) {
         if (isSearchActive) {
             searchFocusRequester.requestFocus()
+        }
+    }
+
+    BackHandler(enabled = isSearchActive || showTrash || currentFolderId != null) {
+        when {
+            isSearchActive -> {
+                isSearchActive = false
+                searchQuery = ""
+            }
+            showTrash -> showTrash = false
+            currentFolderId != null -> currentFolderId = folderMap[currentFolderId]?.parentId
         }
     }
 
@@ -596,6 +608,8 @@ fun DocumentsScreen(
 
     if (showCreateFolderDialog) {
         var name by remember { mutableStateOf("") }
+        val focusRequester = remember { FocusRequester() }
+        LaunchedEffect(Unit) { focusRequester.requestFocus() }
         AlertDialog(
             onDismissRequest = { showCreateFolderDialog = false },
             title = { Text("New Folder") },
@@ -604,7 +618,8 @@ fun DocumentsScreen(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Folder name") },
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                 )
             },
             confirmButton = {
@@ -630,6 +645,8 @@ fun DocumentsScreen(
 
     renamingFolder?.let { target ->
         var newName by remember(target.id) { mutableStateOf(target.name) }
+        val focusRequester = remember { FocusRequester() }
+        LaunchedEffect(target.id) { focusRequester.requestFocus() }
         AlertDialog(
             onDismissRequest = { renamingFolder = null },
             title = { Text("Rename Folder") },
@@ -638,7 +655,8 @@ fun DocumentsScreen(
                     value = newName,
                     onValueChange = { newName = it },
                     label = { Text("Folder name") },
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                 )
             },
             confirmButton = {
@@ -739,11 +757,15 @@ fun DocumentsScreen(
     }
 
     exportingDoc?.let { target ->
+        val wmEnabled by preferencesRepository.watermarkOnShareEnabled.collectAsStateWithLifecycle(initialValue = false)
+        val wmText by preferencesRepository.watermarkText.collectAsStateWithLifecycle(initialValue = "For verification only")
         ExportBottomSheet(
             documentId = target.id,
             documentTitle = target.title,
             pageCount = target.pageCount,
             exportService = exportService,
+            defaultWatermarkEnabled = wmEnabled,
+            defaultWatermarkText = wmText,
             onDismiss = { exportingDoc = null }
         )
     }

@@ -2,6 +2,10 @@ package com.doxiva.core.data.pdf
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import com.doxiva.core.common.AppError
 import com.doxiva.core.common.AppResult
 import com.doxiva.core.common.DefaultDispatcherProvider
@@ -63,15 +67,21 @@ class DocumentExportService(
             is AppResult.Success -> readRes.data
             is AppResult.Error -> return readRes
         }
+        val watermark = request.watermarkText?.trim()?.takeIf { it.isNotEmpty() }
+        val pageBytes = if (watermark != null) {
+            applyDiagonalWatermark(rawBytes, watermark) ?: rawBytes
+        } else {
+            rawBytes
+        }
 
         val outBytes: ByteArray = when (request.singlePageFormat) {
-            SinglePageExportFormat.JPG -> transcodeImage(rawBytes, Bitmap.CompressFormat.JPEG, 88)
+            SinglePageExportFormat.JPG -> transcodeImage(pageBytes, Bitmap.CompressFormat.JPEG, 88)
                 ?: return AppResult.Error(AppError.Storage("Failed to encode JPG image"))
-            SinglePageExportFormat.PNG -> transcodeImage(rawBytes, Bitmap.CompressFormat.PNG, 100)
+            SinglePageExportFormat.PNG -> transcodeImage(pageBytes, Bitmap.CompressFormat.PNG, 100)
                 ?: return AppResult.Error(AppError.Storage("Failed to encode PNG image"))
             SinglePageExportFormat.PDF -> {
                 val pdfRes = pdfService.createPdfFromImages(
-                    imageByteList = listOf(rawBytes),
+                    imageByteList = listOf(pageBytes),
                     options = PdfCreationOptions(pageSize = PdfPageSize.A4, quality = PdfQualityPreset.HIGH)
                 )
                 when (pdfRes) {
@@ -94,13 +104,19 @@ class DocumentExportService(
         val targetQuality = (92 - (level * 0.72f)).toInt().coerceIn(22, 86)
         val targetMaxDim = (2200 - (level * 13)).coerceIn(960, 2100)
 
+        val watermark = request.watermarkText?.trim()?.takeIf { it.isNotEmpty() }
         for ((idx, ref) in refs.withIndex()) {
             when (val readRes = storageAdapter.read(ref)) {
                 is AppResult.Success -> {
-                    val pageBytes = if (isCompressed) {
-                        compressImageForPdf(readRes.data, targetQuality, targetMaxDim) ?: readRes.data
+                    val watermarked = if (watermark != null) {
+                        applyDiagonalWatermark(readRes.data, watermark) ?: readRes.data
                     } else {
                         readRes.data
+                    }
+                    val pageBytes = if (isCompressed) {
+                        compressImageForPdf(watermarked, targetQuality, targetMaxDim) ?: watermarked
+                    } else {
+                        watermarked
                     }
                     imageBytesList.add(pageBytes)
                 }
@@ -161,6 +177,49 @@ class DocumentExportService(
             }
         } finally {
             scaled.recycle()
+        }
+    }
+
+    private fun applyDiagonalWatermark(input: ByteArray, text: String): ByteArray? {
+        val decoded = BitmapFactory.decodeByteArray(input, 0, input.size) ?: return null
+        val mutable = decoded.copy(Bitmap.Config.ARGB_8888, true)
+        if (mutable !== decoded) decoded.recycle()
+        return try {
+            val canvas = Canvas(mutable)
+            val w = mutable.width.toFloat()
+            val h = mutable.height.toFloat()
+            val textSizePx = (minOf(w, h) * 0.055f).coerceIn(22f, 96f)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(58, 45, 55, 72)
+                textSize = textSizePx
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val label = text.trim()
+            val stepX = (paint.measureText(label) * 1.45f).coerceAtLeast(w * 0.45f)
+            val stepY = (textSizePx * 4.8f).coerceAtLeast(h * 0.22f)
+
+            canvas.save()
+            canvas.rotate(-32f, w / 2f, h / 2f)
+            var y = -h * 0.5f
+            var row = 0
+            while (y < h * 1.6f) {
+                var x = if (row % 2 == 0) -w * 0.5f else -w * 0.5f + stepX * 0.5f
+                while (x < w * 1.6f) {
+                    canvas.drawText(label, x, y, paint)
+                    x += stepX
+                }
+                y += stepY
+                row++
+            }
+            canvas.restore()
+
+            ByteArrayOutputStream().use { out ->
+                mutable.compress(Bitmap.CompressFormat.JPEG, 94, out)
+                out.toByteArray()
+            }
+        } finally {
+            mutable.recycle()
         }
     }
 

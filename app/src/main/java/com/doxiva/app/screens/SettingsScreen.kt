@@ -88,6 +88,11 @@ fun SettingsScreen(
         .collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
     val autoSyncEnabled by preferencesRepository.autoSyncEnabled
         .collectAsStateWithLifecycle(initialValue = false)
+    val watermarkOnShareEnabled by preferencesRepository.watermarkOnShareEnabled
+        .collectAsStateWithLifecycle(initialValue = false)
+    val watermarkText by preferencesRepository.watermarkText
+        .collectAsStateWithLifecycle(initialValue = "For verification only")
+    var watermarkDraft by remember(watermarkText) { mutableStateOf(watermarkText) }
     val securityState by pinLockManager.securityState.collectAsStateWithLifecycle()
     val driveState by googleAuthManager.connectionState.collectAsStateWithLifecycle()
     val syncLogs by syncService.observeLogs(20).collectAsStateWithLifecycle(initialValue = emptyList())
@@ -233,6 +238,69 @@ fun SettingsScreen(
                             text = label,
                             style = MaterialTheme.typography.bodyLarge
                         )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(DoxivaSpacing.lg))
+
+        Text(
+            text = "Privacy & Sharing",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(DoxivaSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Watermark on Share", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Stamp a light diagonal privacy watermark on shared/exported files.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(DoxivaSpacing.sm))
+                    Switch(
+                        checked = watermarkOnShareEnabled,
+                        onCheckedChange = { enabled ->
+                            scope.launch { preferencesRepository.setWatermarkOnShareEnabled(enabled) }
+                        }
+                    )
+                }
+                if (watermarkOnShareEnabled) {
+                    OutlinedTextField(
+                        value = watermarkDraft,
+                        onValueChange = { watermarkDraft = it },
+                        label = { Text("Watermark text") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            enabled = watermarkDraft.trim() != watermarkText.trim(),
+                            onClick = {
+                                scope.launch { preferencesRepository.setWatermarkText(watermarkDraft) }
+                            }
+                        ) {
+                            Text("Save text")
+                        }
                     }
                 }
             }

@@ -97,7 +97,7 @@ fun OnboardingScreen(
                     onClick = {
                         scope.launch {
                             preferencesRepository.setOnboardingCompleted(true)
-                            onContinue()
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { onContinue() }
                         }
                     },
                     modifier = Modifier

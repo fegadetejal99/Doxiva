@@ -52,6 +52,33 @@ class DocumentStorageCoordinator(
         processedBytes: ByteArray? = null,
         processingSettings: ImageProcessingSettings? = null
     ): AppResult<DocumentPage> {
+        val staged = stagePage(documentId, pageId, pageOrder, imageBytes, extension, widthPx,
+            heightPx, processedBytes, processingSettings)
+        if (staged is AppResult.Error) return staged
+        val page = (staged as AppResult.Success).data
+        val dbSave = pageRepository.savePages(documentId, listOf(page))
+        if (dbSave is AppResult.Error) {
+            cleanupStagedPage(documentId, pageId)
+            return dbSave
+        }
+        return staged
+    }
+
+    internal suspend fun cleanupStagedPage(documentId: String, pageId: String) {
+        cleanupTransferFile(DocumentStorageLayout.pageThumbnailRef(documentId, pageId).substringBeforeLast('/'))
+    }
+
+    internal suspend fun stagePage(
+        documentId: String,
+        pageId: String,
+        pageOrder: Int,
+        imageBytes: ByteArray,
+        extension: String = "jpg",
+        widthPx: Int? = null,
+        heightPx: Int? = null,
+        processedBytes: ByteArray? = null,
+        processingSettings: ImageProcessingSettings? = null
+    ): AppResult<DocumentPage> {
         val originalRef = DocumentStorageLayout.originalPageRef(documentId, pageId, extension)
         val saveOriginal = ByteArrayInputStream(imageBytes).use { stream ->
             storageAdapter.save(originalRef, stream, overwrite = false)
@@ -100,15 +127,6 @@ class DocumentStorageCoordinator(
             processingSettingsJson = processingSettings?.toJson(),
             createdAt = System.currentTimeMillis()
         )
-
-        val dbSave = pageRepository.savePages(documentId, listOf(page))
-        if (dbSave is AppResult.Error) {
-            storageAdapter.delete(originalRef)
-            if (processedRef != null) {
-                storageAdapter.delete(processedRef)
-            }
-            return dbSave
-        }
 
         return AppResult.Success(page)
     }

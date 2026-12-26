@@ -8,10 +8,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -46,8 +44,6 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AddAPhoto
-import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Check
@@ -60,6 +56,7 @@ import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,11 +72,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -89,11 +85,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -119,7 +112,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.Executors
 import kotlin.math.abs
 
 private enum class CaptureStep {
@@ -129,7 +121,8 @@ private enum class CaptureStep {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ScanScreen(
+internal fun ScanScreen(
+    session: com.doxiva.app.navigation.ScanDraft,
     sessionManager: ScanSessionManager,
     imageReader: ImageSourceReader,
     imageProcessor: DocumentImageProcessor,
@@ -138,11 +131,31 @@ fun ScanScreen(
     appendMode: Boolean = false,
     onAppendPages: (suspend (List<CapturedPageDraft>) -> AppResult<Unit>)? = null,
     onClose: () -> Unit,
-    onSaved: () -> Unit
+    sessionCacheDir: File,
+    folderName: String,
+    onSaved: (String?, Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by sessionManager.state.collectAsStateWithLifecycle()
+    val options = remember { context.getSharedPreferences("workflow", Context.MODE_PRIVATE) }
+    val reviewCrops = options.getBoolean("reviewCrops", false)
+    val automaticCrop = options.getBoolean("automaticCrop", true)
+    val mode = com.doxiva.core.model.EnhancementMode.entries.firstOrNull {
+        it.name == options.getString("defaultFilter", null)
+    } ?: com.doxiva.core.model.EnhancementMode.AUTO_ENHANCE
+    val detecting = session.detecting
+    fun detect(id: String) { if (automaticCrop) session.detect(id) }
+    fun save(checkDuplicates: Boolean) {
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+        session.save("${options.getString("prefix", "Scan")} $stamp", targetFolderId,
+            checkDuplicates, if (appendMode) onAppendPages else null)
+    }
+    LaunchedEffect(session.completed) {
+        session.completed?.let { (id, share) ->
+            withContext(Dispatchers.Main.immediate) { onSaved(id, share) }
+        }
+    }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -150,21 +163,19 @@ fun ScanScreen(
                 PackageManager.PERMISSION_GRANTED
         )
     }
-    var step by remember { mutableStateOf(CaptureStep.CAMERA) }
+    var step by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(if (state.pages.isEmpty()) CaptureStep.CAMERA else CaptureStep.REVIEW) }
     var retakingPageId by remember { mutableStateOf<String?>(null) }
-    var editingPageId by remember { mutableStateOf<String?>(null) }
-    var reviewQueuePageIds by remember { mutableStateOf<List<String>>(emptyList()) }
-    var duplicateWarningTitles by remember { mutableStateOf<List<String>?>(null) }
+    var editingPageId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var reviewQueuePageIds by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var cameraError by remember { mutableStateOf<String?>(null) }
-    var appendError by remember { mutableStateOf<String?>(null) }
-    var isAppending by remember { mutableStateOf(false) }
+    val isAppending = session.saving
     var isCapturing by remember { mutableStateOf(false) }
-    var isIdCardMode by remember { mutableStateOf(false) }
-    var idCardLayout by remember { mutableStateOf(IdCardLayout.STACKED_VERTICAL) }
-    var idCardFrontFile by remember { mutableStateOf<File?>(null) }
-    var idCardPendingPair by remember { mutableStateOf<Pair<File, File>?>(null) }
-    var idCardEditingDraft by remember { mutableStateOf<CapturedPageDraft?>(null) }
-    var idCardEditingIsBack by remember { mutableStateOf(false) }
+    var isIdCardMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var idCardLayout by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(IdCardLayout.STACKED_VERTICAL) }
+    var idCardFrontFile by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<File?>(null) }
+    var idCardPendingPair by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Pair<File, File>?>(null) }
+    var idCardEditingDraft by session.idCardDraft
+    var idCardEditingIsBack by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var isImporting by remember { mutableStateOf(false) }
     var importProgressText by remember { mutableStateOf<String?>(null) }
     var isProcessingIdCard by remember { mutableStateOf(false) }
@@ -180,6 +191,7 @@ fun ScanScreen(
 
     BackHandler {
         when {
+            isAppending || state.isSaving || isProcessingIdCard || isImporting -> Unit
             idCardPendingPair != null -> {
                 idCardPendingPair?.first?.delete()
                 idCardPendingPair?.second?.delete()
@@ -189,17 +201,6 @@ fun ScanScreen(
             editingPageId != null -> editingPageId = null
             step == CaptureStep.REVIEW && retakingPageId == null -> step = CaptureStep.CAMERA
             else -> requestClose()
-        }
-    }
-
-    val sessionCacheDir = remember(context) {
-        File(context.cacheDir, "scan_session").apply { mkdirs() }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            sessionManager.reset()
-            sessionCacheDir.listFiles()?.forEach { it.delete() }
         }
     }
 
@@ -271,10 +272,10 @@ fun ScanScreen(
                 } else if (allNew.isNotEmpty()) {
                     sessionManager.addPages(allNew)
                     step = CaptureStep.REVIEW
-                    if (imageDrafts.size == 1 && pdfDrafts.isEmpty()) {
-                        val imported = imageDrafts.first()
-                        scope.launch { sessionManager.autoDetectBoundaries(imported.id) }
-                        editingPageId = imported.id
+                    imageDrafts.forEach { detect(it.id) }
+                    if (reviewCrops && imageDrafts.isNotEmpty()) {
+                        reviewQueuePageIds = imageDrafts.map { it.id }
+                        editingPageId = reviewQueuePageIds.first()
                     }
                 }
                 if (errors.isNotEmpty()) {
@@ -304,13 +305,13 @@ fun ScanScreen(
                             step == CaptureStep.CAMERA && isIdCardMode && idCardFrontFile == null -> "ID Card • Front"
                             step == CaptureStep.CAMERA && isIdCardMode -> "ID Card • Back"
                             step == CaptureStep.CAMERA && appendMode -> "Add Pages"
-                            step == CaptureStep.CAMERA -> "Scan Document"
+                            step == CaptureStep.CAMERA -> "Scan • $folderName"
                             else -> "Review (${state.pages.size} ${if (state.pages.size == 1) "page" else "pages"})"
                         }
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = {
+                    IconButton(enabled = !isAppending && !state.isSaving && !isImporting && !isProcessingIdCard, onClick = {
                         if (step == CaptureStep.REVIEW && retakingPageId == null) {
                             step = CaptureStep.CAMERA
                         } else {
@@ -328,11 +329,15 @@ fun ScanScreen(
                     }
                 },
                 actions = {
-                    if (step == CaptureStep.CAMERA && state.pages.isNotEmpty()) {
+                    if (step == CaptureStep.CAMERA && state.pages.isNotEmpty() && !isIdCardMode) {
                         FilledTonalButton(
                             onClick = {
                                 retakingPageId = null
                                 step = CaptureStep.REVIEW
+                                if (reviewCrops) {
+                                    reviewQueuePageIds = state.pages.map { it.id }
+                                    editingPageId = reviewQueuePageIds.first()
+                                }
                             },
                             modifier = Modifier.padding(end = DoxivaSpacing.sm)
                         ) {
@@ -404,14 +409,15 @@ fun ScanScreen(
                             val targetRetake = retakingPageId
                             if (targetRetake != null) {
                                 sessionManager.replacePage(targetRetake, uriString)
-                                scope.launch { sessionManager.autoDetectBoundaries(targetRetake) }
+                                detect(targetRetake)
                                 retakingPageId = null
                                 step = CaptureStep.REVIEW
                                 editingPageId = targetRetake
                             } else {
-                                val draft = CapturedPageDraft(sourceUri = uriString, extension = "jpg")
+                                val draft = CapturedPageDraft(sourceUri = uriString, extension = "jpg",
+                                    processingSettings = com.doxiva.core.model.ImageProcessingSettings(mode = mode))
                                 sessionManager.addPage(draft)
-                                scope.launch { sessionManager.autoDetectBoundaries(draft.id) }
+                                detect(draft.id)
                                 // Stay on camera so users can capture all pages rapidly, then review/crop together.
                             }
                         },
@@ -422,9 +428,11 @@ fun ScanScreen(
                         onFinishCapturing = {
                             if (state.pages.isNotEmpty()) {
                                 retakingPageId = null
-                                reviewQueuePageIds = state.pages.map { it.id }
                                 step = CaptureStep.REVIEW
-                                editingPageId = state.pages.first().id
+                                if (reviewCrops) {
+                                    reviewQueuePageIds = state.pages.map { it.id }
+                                    editingPageId = state.pages.first().id
+                                }
                             }
                         }
                     )
@@ -435,7 +443,10 @@ fun ScanScreen(
                         pages = state.pages,
                         title = state.title,
                         isSaving = state.isSaving || isAppending,
-                        errorMessage = appendError ?: state.errorMessage,
+                        detecting = detecting.isNotEmpty(),
+                        folderName = folderName,
+                        onMove = sessionManager::movePage,
+                        errorMessage = session.error ?: state.errorMessage,
                         appendMode = appendMode,
                         imageReader = imageReader,
                         imageProcessor = imageProcessor,
@@ -461,37 +472,10 @@ fun ScanScreen(
                         },
                         onAddFromGallery = openGallery,
                         onAddFromPdf = openPdfPicker,
-                        onSave = {
-                            scope.launch {
-                                if (appendMode && onAppendPages != null) {
-                                    if (isAppending) return@launch
-                                    isAppending = true
-                                    appendError = null
-                                    val res = onAppendPages(state.pages)
-                                    isAppending = false
-                                    if (res is AppResult.Success) {
-                                        sessionCacheDir.listFiles()?.forEach { it.delete() }
-                                        onSaved()
-                                    } else if (res is AppResult.Error) {
-                                        appendError = res.error.message
-                                    }
-                                    return@launch
-                                }
-                                val dups = sessionManager.findPossibleDuplicates()
-                                if (dups.isNotEmpty()) {
-                                    duplicateWarningTitles = dups.map { it.title }
-                                } else {
-                                    val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
-                                    val result = sessionManager.saveSession(
-                                        defaultTitle = "Scan $timestamp",
-                                        folderId = targetFolderId
-                                    )
-                                    if (result is AppResult.Success) {
-                                        sessionCacheDir.listFiles()?.forEach { it.delete() }
-                                        onSaved()
-                                    }
-                                }
-                            }
+                        reviewIds = session.needsReview,
+                        onSave = { share ->
+                            session.share = share
+                            save(checkDuplicates = true)
                         }
                     )
                 }
@@ -499,6 +483,17 @@ fun ScanScreen(
         }
     }
 
+    if (session.saving) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = {}) {
+            Surface(shape = MaterialTheme.shapes.large) {
+                Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(24.dp))
+                    Spacer(Modifier.width(16.dp))
+                    Text("Saving pages…")
+                }
+            }
+        }
+    }
     val activeIdDraft = idCardEditingDraft
     if (activeIdDraft != null) {
         val isBack = idCardEditingIsBack
@@ -622,9 +617,11 @@ fun ScanScreen(
             imageReader = imageReader,
             imageProcessor = imageProcessor,
             initialCropMode = true,
+            allowApplyAll = state.pages.size > 1,
             titleSuffix = titleSuffix,
             applyButtonLabel = applyLabel,
             onApplyToPage = { updatedSettings ->
+                session.needsReview.remove(pageBeingEdited.id)
                 sessionManager.updatePageProcessing(pageBeingEdited.id, updatedSettings)
                 if (hasNextInQueue) {
                     editingPageId = reviewQueuePageIds[queueIdx + 1]
@@ -701,31 +698,21 @@ fun ScanScreen(
         )
     }
 
-    duplicateWarningTitles?.let { titles ->
+    session.duplicates?.let { titles ->
         AlertDialog(
-            onDismissRequest = { duplicateWarningTitles = null },
+            onDismissRequest = { session.duplicates = null },
             title = { Text("Possible Duplicate Document") },
             text = {
                 Text("A document with identical content already exists (${titles.joinToString(", ")}). Save anyway?")
             },
             confirmButton = {
                 FilledTonalButton(onClick = {
-                    duplicateWarningTitles = null
-                    scope.launch {
-                        val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
-                        val result = sessionManager.saveSession(
-                            defaultTitle = "Scan $timestamp",
-                            folderId = targetFolderId
-                        )
-                        if (result is AppResult.Success) {
-                            sessionCacheDir.listFiles()?.forEach { it.delete() }
-                            onSaved()
-                        }
-                    }
+                    session.duplicates = null
+                    save(checkDuplicates = false)
                 }) { Text("Save Anyway") }
             },
             dismissButton = {
-                OutlinedButton(onClick = { duplicateWarningTitles = null }) { Text("Cancel") }
+                OutlinedButton(onClick = { session.duplicates = null }) { Text("Cancel") }
             }
         )
     }
@@ -1053,7 +1040,7 @@ private fun CameraCaptureStep(
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                 modifier = Modifier.height(36.dp)
                             ) {
-                                Text("Next", maxLines = 1, softWrap = false)
+                                Text("Review", maxLines = 1, softWrap = false)
                             }
                         }
                     } else {
@@ -1108,13 +1095,40 @@ private fun ReviewPagesStep(
     onAddFromCamera: () -> Unit,
     onAddFromGallery: () -> Unit,
     onAddFromPdf: () -> Unit,
-    onSave: () -> Unit
+    reviewIds: List<String>,
+    detecting: Boolean,
+    folderName: String,
+    onMove: (Int, Int) -> Unit,
+    onSave: (Boolean) -> Unit
 ) {
-    var selectedPageIndex by remember { mutableIntStateOf(0) }
+    var grid by remember { mutableStateOf(false) }
+    val strip = androidx.compose.foundation.lazy.rememberLazyListState()
+    var selectedPageIndex by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     var showAddMenu by remember { mutableStateOf(false) }
 
     val safeIndex = selectedPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
     val selectedPage = pages.getOrNull(safeIndex)
+
+    LaunchedEffect(safeIndex) {
+        if (pages.isNotEmpty() && strip.layoutInfo.visibleItemsInfo.none { it.index == safeIndex }) strip.scrollToItem(safeIndex)
+    }
+    if (grid) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { grid = false },
+            title = { Text("Choose a page") },
+            text = {
+                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                    columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(64.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(pages.size) { i ->
+                        ReviewThumbnailTile(pages[i], i + 1, i == safeIndex) { selectedPageIndex = i; grid = false }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { grid = false }) { Text("Done") } }
+        )
+    }
 
     val heroBitmap by produceState<Bitmap?>(
         initialValue = null,
@@ -1153,6 +1167,7 @@ private fun ReviewPagesStep(
             OutlinedTextField(
                 value = title,
                 onValueChange = onTitleChange,
+                label = { Text("Save in $folderName") },
                 placeholder = { Text("Document name (optional)") },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
@@ -1192,6 +1207,10 @@ private fun ReviewPagesStep(
             }
         }
 
+        if (selectedPage?.id in reviewIds) {
+            Text("Check this page’s edges • Tap to adjust", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary)
+        }
         // Large clean hero preview of the selected page
         Box(
             modifier = Modifier
@@ -1260,7 +1279,8 @@ private fun ReviewPagesStep(
                                 )
                             }
                             Text(
-                                text = "Reorder",
+                                modifier = Modifier.clickable { grid = true }.padding(8.dp),
+                                text = "All pages",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1334,9 +1354,13 @@ private fun ReviewPagesStep(
 
         // Thumbnail strip + Add tile
         LazyRow(
+            state = strip,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().reorderList(strip, pages.map { it.id }, horizontal = true) { from, to ->
+                onMove(from, to)
+                selectedPageIndex = to
+            }
         ) {
             itemsIndexed(pages, key = { _, page -> page.id }) { index, page ->
                 ReviewThumbnailTile(
@@ -1404,31 +1428,37 @@ private fun ReviewPagesStep(
             }
         }
 
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!appendMode) OutlinedButton(
+            enabled = !isSaving && !detecting && pages.isNotEmpty(),
+            onClick = { onSave(true) }, modifier = Modifier.weight(1f).height(48.dp)
+        ) { Text("Save & share") }
         Button(
-            onClick = onSave,
-            enabled = !isSaving && pages.isNotEmpty(),
+            onClick = { onSave(false) },
+            enabled = !isSaving && !detecting && pages.isNotEmpty(),
             modifier = Modifier
-                .fillMaxWidth()
+                .weight(1f)
                 .height(48.dp),
             shape = RoundedCornerShape(12.dp)
         ) {
-            if (isSaving) {
+            if (isSaving || detecting) {
                 CircularProgressIndicator(
                     color = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp
                 )
                 Spacer(modifier = Modifier.width(DoxivaSpacing.sm))
-                Text("Saving…")
+                Text(if (detecting) "Cropping…" else "Saving…")
             } else {
                 Text(
                     if (appendMode) {
                         "Add ${pages.size} ${if (pages.size == 1) "page" else "pages"}"
                     } else {
-                        "Save Document (${pages.size} ${if (pages.size == 1) "page" else "pages"})"
+                        "Save"
                     }
                 )
             }
+        }
         }
     }
 }

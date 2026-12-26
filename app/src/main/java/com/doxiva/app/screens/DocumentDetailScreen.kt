@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
@@ -18,7 +20,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -59,7 +60,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.AddAPhoto
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.geometry.Offset
@@ -96,13 +96,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import com.doxiva.core.data.pdf.DocumentExportService
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -169,7 +166,7 @@ fun DocumentDetailScreen(
     imageProcessor: DocumentImageProcessor,
     reminderService: DocumentReminderService,
     exportService: DocumentExportService,
-    preferencesRepository: com.doxiva.core.data.repository.UserPreferencesRepository? = null,
+    preferencesRepository: com.doxiva.core.data.repository.UserPreferencesRepository,
     onBack: () -> Unit,
     onOpenPdfTools: (String) -> Unit,
     onAddPages: (String) -> Unit = {},
@@ -193,8 +190,11 @@ fun DocumentDetailScreen(
     var showReminderDialog by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
-    var currentPageIndex by remember { mutableIntStateOf(0) }
-    var isGridPages by remember { mutableStateOf(true) }
+    var currentPageIndex by rememberSaveable { mutableIntStateOf(0) }
+    var isGridPages by rememberSaveable { mutableStateOf(false) }
+    var continuous by rememberSaveable { mutableStateOf(false) }
+    var selectPages by remember { mutableStateOf(false) }
+    var confirmPages by remember { mutableStateOf<Set<String>?>(null) }
     var fullScreenPageIndex by remember { mutableStateOf<Int?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var deletingPage by remember { mutableStateOf<DocumentPage?>(null) }
@@ -205,66 +205,77 @@ fun DocumentDetailScreen(
 
     // ── Page selection + extract state ───────────────────────────────────────
     var selectedPageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val isPageSelectionMode = selectedPageIds.isNotEmpty()
+    val isPageSelectionMode = selectPages || selectedPageIds.isNotEmpty()
     var showExtractDestinationSheet by remember { mutableStateOf(false) }
     var extractTargetFolderId by remember { mutableStateOf<String?>(null) }
     var showExtractRemoveDialog by remember { mutableStateOf(false) }
     var isExtracting by remember { mutableStateOf(false) }
     // ─────────────────────────────────────────────────────────────────────────
 
-    val rotatePage: (DocumentPage) -> Unit = { page ->
+    fun rotatePages(targets: List<DocumentPage>) {
         if (!isRotatingPage) {
             scope.launch {
                 isRotatingPage = true
-                val procRef = page.processedImagePath ?: page.originalImagePath
-                if (procRef != null) {
-                    val baseSettings = ImageProcessingSettings.fromJson(page.processingSettingsJson)
-                    val nextRotation = (page.rotationDegrees + 90) % 360
-                    val nextSettings = baseSettings.copy(rotationDegrees = nextRotation)
+                try {
+                    for (page in targets) {
+                        val procRef = page.processedImagePath ?: page.originalImagePath
+                        if (procRef != null) {
+                            val baseSettings = ImageProcessingSettings.fromJson(page.processingSettingsJson)
+                            val nextRotation = (page.rotationDegrees + 90) % 360
+                            val nextSettings = baseSettings.copy(rotationDegrees = nextRotation)
 
-                    val rotatedRes = withContext(Dispatchers.Default) {
-                        when (val readRes = storageAdapter.read(procRef)) {
-                            is AppResult.Success -> {
-                                val srcBytes = readRes.data
-                                val srcBitmap = BitmapFactory.decodeByteArray(srcBytes, 0, srcBytes.size)
-                                    ?: return@withContext AppResult.Error(
-                                        com.doxiva.core.common.AppError.Storage("Unable to decode page image")
-                                    )
-                                val matrix = android.graphics.Matrix().apply { postRotate(90f) }
-                                val rotated = Bitmap.createBitmap(
-                                    srcBitmap, 0, 0, srcBitmap.width, srcBitmap.height, matrix, true
-                                )
-                                val out = java.io.ByteArrayOutputStream()
-                                rotated.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                                val bytes = out.toByteArray()
-                                val w = rotated.width
-                                val h = rotated.height
-                                if (rotated !== srcBitmap) rotated.recycle()
-                                srcBitmap.recycle()
-                                AppResult.Success(Triple(bytes, w, h))
+                            val rotatedRes = withContext(Dispatchers.Default) {
+                                when (val readRes = storageAdapter.read(procRef)) {
+                                    is AppResult.Success -> {
+                                        val srcBytes = readRes.data
+                                        val srcBitmap = BitmapFactory.decodeByteArray(srcBytes, 0, srcBytes.size)
+                                            ?: return@withContext AppResult.Error(
+                                                com.doxiva.core.common.AppError.Storage("Unable to decode page image")
+                                            )
+                                        val matrix = android.graphics.Matrix().apply { postRotate(90f) }
+                                        val rotated = Bitmap.createBitmap(
+                                            srcBitmap, 0, 0, srcBitmap.width, srcBitmap.height, matrix, true
+                                        )
+                                        val out = java.io.ByteArrayOutputStream()
+                                        rotated.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                                        val bytes = out.toByteArray()
+                                        val w = rotated.width
+                                        val h = rotated.height
+                                        if (rotated !== srcBitmap) rotated.recycle()
+                                        srcBitmap.recycle()
+                                        AppResult.Success(Triple(bytes, w, h))
+                                    }
+                                    is AppResult.Error -> readRes
+                                }
                             }
-                            is AppResult.Error -> readRes
-                        }
-                    }
 
-                    when (rotatedRes) {
-                        is AppResult.Success -> {
-                            val (bytes, w, h) = rotatedRes.data
-                            storageCoordinator.updatePageProcessing(
-                                page = page,
-                                processedBytes = bytes,
-                                widthPx = w,
-                                heightPx = h,
-                                processingSettings = nextSettings
-                            )
-                            previewVersion++
-                        }
-                        is AppResult.Error -> {
-                            Toast.makeText(context, rotatedRes.error.message, Toast.LENGTH_SHORT).show()
+                            when (rotatedRes) {
+                                is AppResult.Success -> {
+                                    val (bytes, w, h) = rotatedRes.data
+                                    val updated = storageCoordinator.updatePageProcessing(
+                                        page = page,
+                                        processedBytes = bytes,
+                                        widthPx = w,
+                                        heightPx = h,
+                                        processingSettings = nextSettings
+                                    )
+                                    if (updated is AppResult.Error) {
+                                        Toast.makeText(context, updated.error.message, Toast.LENGTH_LONG).show()
+                                        return@launch
+                                    }
+                                    selectedPageIds = selectedPageIds - page.id
+                                    previewVersion++
+                                }
+                                is AppResult.Error -> {
+                                    Toast.makeText(context, rotatedRes.error.message, Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         }
                     }
+                    if (selectedPageIds.isEmpty()) selectPages = false
+                } finally {
+                    isRotatingPage = false
                 }
-                isRotatingPage = false
             }
         }
     }
@@ -289,7 +300,9 @@ fun DocumentDetailScreen(
     val dateFormat = remember { SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.US) }
 
     // Page selection back handler (higher priority)
+    BackHandler(enabled = isGridPages || continuous) { isGridPages = false; continuous = false }
     BackHandler(enabled = isPageSelectionMode) {
+        selectPages = false
         selectedPageIds = emptySet()
     }
 
@@ -312,6 +325,7 @@ fun DocumentDetailScreen(
                             document = (documentRepository.getById(doc.id) as? AppResult.Success)?.data ?: doc
                         }
                         selectedPageIds = emptySet()
+                        selectPages = false
                         extractTargetFolderId = null
                         onOpenDocumentDetail(result.data)
                     }
@@ -341,7 +355,7 @@ fun DocumentDetailScreen(
                 TopAppBar(
                     windowInsets = WindowInsets(0),
                     navigationIcon = {
-                        IconButton(onClick = { selectedPageIds = emptySet() }) {
+                        IconButton(onClick = { selectPages = false; selectedPageIds = emptySet() }) {
                             Icon(Icons.Outlined.Close, contentDescription = "Clear selection")
                         }
                     },
@@ -353,8 +367,10 @@ fun DocumentDetailScreen(
                         )
                     },
                     actions = {
-                        TextButton(onClick = { showExtractDestinationSheet = true }) {
-                            Text("Extract", color = MaterialTheme.colorScheme.primary)
+                        TextButton(onClick = {
+                            selectedPageIds = if (selectedPageIds.size == pages.size) emptySet() else pages.map { it.id }.toSet()
+                        }) {
+                            Text(if (selectedPageIds.size == pages.size) "Clear" else "Select all")
                         }
                     }
                 )
@@ -406,20 +422,13 @@ fun DocumentDetailScreen(
                         }
                     },
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = { if (isGridPages || continuous) { isGridPages = false; continuous = false } else onBack() }) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                         }
                     },
                     actions = {
                         if (currentDoc != null) {
-                            if (pages.size > 1) {
-                                IconButton(onClick = { isGridPages = !isGridPages }) {
-                                    Icon(
-                                        imageVector = if (isGridPages) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
-                                        contentDescription = if (isGridPages) "Single page view" else "Grid view"
-                                    )
-                                }
-                            }
+                            if (isGridPages) TextButton(onClick = { selectPages = true }) { Text("Select") }
                             IconButton(onClick = {
                                 scope.launch {
                                     val nextFav = !currentDoc.isFavorite
@@ -439,11 +448,24 @@ fun DocumentDetailScreen(
                                     expanded = showOverflowMenu,
                                     onDismissRequest = { showOverflowMenu = false }
                                 ) {
+                                    DropdownMenuItem(text = { Text(if (continuous) "Swipe pages" else "Continuous scroll") },
+                                        onClick = { showOverflowMenu = false; isGridPages = false; continuous = !continuous })
+                                    DropdownMenuItem(text = { Text("Move to folder") },
+                                        onClick = { showOverflowMenu = false; showMoveDialog = true })
+                                    DropdownMenuItem(text = { Text("Document info") },
+                                        onClick = { showOverflowMenu = false; showMetadataDialog = true })
                                     DropdownMenuItem(
-                                        text = { Text("Export") },
+                                        text = { Text("Share PDF directly") },
                                         onClick = {
                                             showOverflowMenu = false
-                                            showExportSheet = true
+                                            scope.launch {
+                                                try {
+                                                    val shared = shareDocuments(context, listOf(currentDoc), exportService, preferencesRepository)
+                                                    if (shared is AppResult.Error) Toast.makeText(context, shared.error.message, Toast.LENGTH_LONG).show()
+                                                } catch (e: Exception) {
+                                                    Toast.makeText(context, "Could not share PDF", Toast.LENGTH_LONG).show()
+                                                }
+                                            }
                                         }
                                     )
                                     DropdownMenuItem(
@@ -488,7 +510,15 @@ fun DocumentDetailScreen(
             }
         },
         bottomBar = {
-            if (currentDoc != null && !isPageSelectionMode) {
+            if (isPageSelectionMode) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    val enabled = selectedPageIds.isNotEmpty() && !isRotatingPage
+                    TextButton(enabled = enabled, onClick = { rotatePages(pages.filter { it.id in selectedPageIds }) }) { Text("Rotate") }
+                    TextButton(enabled = enabled, onClick = { showExtractDestinationSheet = true }) { Text("Extract") }
+                    TextButton(enabled = enabled && selectedPageIds.size < pages.size,
+                        onClick = { confirmPages = selectedPageIds }) { Text("Delete") }
+                }
+            } else if (currentDoc != null) {
                 Surface(
                     tonalElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth()
@@ -503,7 +533,7 @@ fun DocumentDetailScreen(
                         if (pages.isNotEmpty()) {
                             CompactQuickActionButton(
                                 icon = Icons.Outlined.Crop,
-                                label = "Crop",
+                                label = "Edit",
                                 onClick = {
                                     editingPage = pages[currentPageIndex.coerceIn(0, pages.lastIndex)]
                                 },
@@ -512,7 +542,7 @@ fun DocumentDetailScreen(
                         }
                         CompactQuickActionButton(
                             icon = Icons.Outlined.Share,
-                            label = "Export",
+                            label = "Share",
                             onClick = { showExportSheet = true },
                             modifier = Modifier.weight(1f)
                         )
@@ -523,16 +553,14 @@ fun DocumentDetailScreen(
                             modifier = Modifier.weight(1f)
                         )
                         CompactQuickActionButton(
-                            icon = Icons.Outlined.FolderOpen,
-                            label = "Move",
-                            onClick = { showMoveDialog = true },
+                            icon = if (isGridPages) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
+                            label = if (isGridPages) "Read" else "Pages",
+                            onClick = { continuous = false; isGridPages = !isGridPages },
                             modifier = Modifier.weight(1f)
                         )
                         CompactQuickActionButton(
-                            icon = Icons.Outlined.Edit,
-                            label = "Info",
-                            onClick = { showMetadataDialog = true },
-                            modifier = Modifier.weight(1f)
+                            icon = Icons.Outlined.AddAPhoto, label = "Add",
+                            onClick = { onAddPages(currentDoc.id) }, modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -740,7 +768,7 @@ fun DocumentDetailScreen(
                                 deletingPage = page
                             }
                         },
-                        onRotate = { rotatePage(page) },
+                        onRotate = { rotatePages(listOf(page)) },
                         onClick = {
                             if (isPageSelectionMode) {
                                 // In selection mode: tap toggles selection
@@ -752,6 +780,7 @@ fun DocumentDetailScreen(
                             } else if (draggingPageId == null) {
                                 // Normal mode: tap opens fullscreen viewer
                                 currentPageIndex = idx
+                                continuous = false
                                 isGridPages = false
                             }
                         },
@@ -789,6 +818,46 @@ fun DocumentDetailScreen(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (!continuous) {
+            val pager = rememberPagerState(initialPage = currentPageIndex.coerceIn(pages.indices), pageCount = { pages.size })
+            val strip = rememberLazyListState()
+            var zoomed by remember { mutableStateOf(false) }
+            LaunchedEffect(pager.currentPage, pages.size) {
+                currentPageIndex = pager.currentPage.coerceIn(pages.indices)
+                zoomed = false
+                if (strip.layoutInfo.visibleItemsInfo.none { it.index == currentPageIndex }) strip.scrollToItem(currentPageIndex)
+            }
+            LaunchedEffect(fullScreenPageIndex) {
+                if (fullScreenPageIndex == null && pager.currentPage != currentPageIndex) {
+                    pager.scrollToPage(currentPageIndex.coerceIn(pages.indices))
+                }
+            }
+            Column(Modifier.fillMaxSize().padding(innerPadding), horizontalAlignment = Alignment.CenterHorizontally) {
+                HorizontalPager(state = pager, userScrollEnabled = !zoomed, modifier = Modifier.weight(1f),
+                    key = { pages[it].id }) { index ->
+                    FullScreenZoomablePage(pages[index], index + 1, previewVersion, storageAdapter,
+                        pager.currentPage == index, { if (pager.currentPage == index) zoomed = it },
+                        { fullScreenPageIndex = index })
+                }
+                if (pages.size > 1) {
+                    Text("Page ${pager.currentPage + 1} of ${pages.size}", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(state = strip, modifier = Modifier.padding(6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(pages, key = { _, page -> page.id }) { index, page ->
+                            val bitmap by produceState<Bitmap?>(null, page, previewVersion) {
+                                value = loadPageThumbnail(page, storageAdapter)
+                            }
+                            Surface(
+                                modifier = Modifier.size(48.dp, 64.dp),
+                                shape = RoundedCornerShape(6.dp),
+                                border = if (pager.currentPage == index) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                onClick = { scope.launch { pager.scrollToPage(index) } }
+                            ) {
+                                bitmap?.let { Image(it.asImageBitmap(), "Page ${index + 1}", contentScale = ContentScale.Fit) }
                             }
                         }
                     }
@@ -867,13 +936,37 @@ fun DocumentDetailScreen(
                 fullScreenPageIndex = newIdx
             },
             onCropEnhance = { page -> editingPage = page },
-            onRotate = { page -> rotatePage(page) },
+            onRotate = { page -> rotatePages(listOf(page)) },
             onExportShare = { pageIdx ->
                 currentPageIndex = pageIdx
                 showExportSheet = true
             },
             onDelete = { page -> deletingPage = page },
             onDismiss = { fullScreenPageIndex = null }
+        )
+    }
+
+    confirmPages?.let { ids ->
+        AlertDialog(
+            onDismissRequest = { confirmPages = null },
+            title = { Text("Delete ${ids.size} selected pages?") },
+            text = { Text("This removes the pages permanently. The remaining pages will be renumbered.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmPages = null
+                    scope.launch {
+                        when (val result = managementCoordinator.removePages(documentId, ids)) {
+                            is AppResult.Error -> Toast.makeText(context, result.error.message, Toast.LENGTH_LONG).show()
+                            is AppResult.Success -> {
+                                selectedPageIds = emptySet()
+                                selectPages = false
+                                document = (documentRepository.getById(documentId) as? AppResult.Success)?.data ?: document
+                            }
+                        }
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmPages = null }) { Text("Cancel") } }
         )
     }
 
@@ -983,6 +1076,22 @@ fun DocumentDetailScreen(
                             Text(label)
                         }
                     }
+                    OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                        val today = java.util.Calendar.getInstance()
+                        android.app.DatePickerDialog(context, { _, year, month, day ->
+                            val date = java.util.Calendar.getInstance().apply {
+                                set(year, month, day, 9, 0, 0)
+                            }
+                            scope.launch {
+                                val result = reminderService.scheduleAt(currentDoc.id, currentDoc.title, date.timeInMillis)
+                                if (result is AppResult.Error) Toast.makeText(context, result.error.message, Toast.LENGTH_LONG).show()
+                                else showReminderDialog = false
+                            }
+                        }, today.get(java.util.Calendar.YEAR), today.get(java.util.Calendar.MONTH),
+                            today.get(java.util.Calendar.DAY_OF_MONTH)).apply {
+                                datePicker.minDate = today.apply { add(java.util.Calendar.DATE, 1) }.timeInMillis
+                            }.show()
+                    }) { Text("Choose a date") }
                     if (activeReminder != null) {
                         TextButton(
                             onClick = {
@@ -1090,8 +1199,8 @@ fun DocumentDetailScreen(
     }
 
     if (showExportSheet && currentDoc != null) {
-        val wmEnabled = preferencesRepository?.watermarkOnShareEnabled?.collectAsStateWithLifecycle(initialValue = false)?.value ?: false
-        val wmText = preferencesRepository?.watermarkText?.collectAsStateWithLifecycle(initialValue = "For verification only")?.value ?: "For verification only"
+        val wmEnabled = preferencesRepository.watermarkOnShareEnabled.collectAsStateWithLifecycle(initialValue = false).value
+        val wmText = preferencesRepository.watermarkText.collectAsStateWithLifecycle(initialValue = "For verification only").value
         ExportBottomSheet(
             documentId = currentDoc.id,
             documentTitle = currentDoc.title,
@@ -1135,24 +1244,13 @@ fun DocumentDetailScreen(
                     deletingPage = null
                     if (doc != null && pages.size > 1) {
                         scope.launch {
-                            pageRepository.deletePage(pageToDelete.id)
-                            pageToDelete.originalImagePath?.let { storageAdapter.delete(it) }
-                            pageToDelete.processedImagePath?.let { storageAdapter.delete(it) }
-                            storageAdapter.delete(
-                                com.doxiva.core.storage.DocumentStorageLayout.pageThumbnailRef(doc.id, pageToDelete.id)
-                            )
-                            val remaining = pages.filterNot { it.id == pageToDelete.id }
-                                .mapIndexed { i, p -> p.copy(pageOrder = i + 1) }
-                            pageRepository.savePages(doc.id, remaining)
-                            val updatedDoc = doc.copy(
-                                pageCount = remaining.size,
-                                updatedAt = System.currentTimeMillis()
-                            )
-                            documentRepository.save(updatedDoc)
-                            document = updatedDoc
-                            currentPageIndex = currentPageIndex.coerceAtMost((remaining.size - 1).coerceAtLeast(0))
-                            if (fullScreenPageIndex != null) {
-                                fullScreenPageIndex = currentPageIndex
+                            when (val result = managementCoordinator.removePages(doc.id, setOf(pageToDelete.id))) {
+                                is AppResult.Error -> Toast.makeText(context, result.error.message, Toast.LENGTH_LONG).show()
+                                is AppResult.Success -> {
+                                    document = (documentRepository.getById(doc.id) as? AppResult.Success)?.data ?: document
+                                    currentPageIndex = currentPageIndex.coerceAtMost((pages.size - 1).coerceAtLeast(0))
+                                    if (fullScreenPageIndex != null) fullScreenPageIndex = currentPageIndex
+                                }
                             }
                         }
                     }
@@ -1246,6 +1344,7 @@ fun DocumentDetailScreen(
             page = draft,
             imageReader = originalReader,
             imageProcessor = imageProcessor,
+            allowApplyAll = pages.size > 1,
             initialCropMode = true,
             onApplyToPage = { newSettings -> applySettingsToPages(listOf(pageToEdit), newSettings) },
             onApplyToAll = { newSettings -> applySettingsToPages(pages, newSettings) },
@@ -1381,7 +1480,7 @@ private fun SquarePageGridItem(
                     Box {
                         IconButton(
                             onClick = { showMenu = true },
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.MoreVert,

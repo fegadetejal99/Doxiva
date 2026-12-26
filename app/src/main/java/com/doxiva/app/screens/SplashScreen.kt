@@ -32,10 +32,8 @@ fun SplashScreen(
     LaunchedEffect(Unit) {
         delay(500)
         val completed = preferencesRepository.onboardingCompleted.first()
-        if (completed) {
-            onNavigateToHome()
-        } else {
-            onNavigateToOnboarding()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            if (completed) onNavigateToHome() else onNavigateToOnboarding()
         }
     }
 

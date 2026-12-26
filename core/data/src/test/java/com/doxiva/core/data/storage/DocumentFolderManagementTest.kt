@@ -1,6 +1,14 @@
 package com.doxiva.core.data.storage
 
 import com.doxiva.core.data.pdf.DocumentExportService
+import com.doxiva.core.data.pdf.parsePageRange
+import com.doxiva.core.data.scan.CapturedPageDraft
+import com.doxiva.core.data.scan.ImagePayload
+import com.doxiva.core.data.scan.ImageSourceReader
+import com.doxiva.core.data.processing.DocumentImageProcessor
+import com.doxiva.core.data.processing.ProcessedImageResult
+import com.doxiva.core.model.ImageProcessingSettings
+import com.doxiva.core.model.DocumentQuad
 import com.doxiva.core.data.service.PdfService
 import com.doxiva.core.model.ExportRequest
 import com.doxiva.core.model.ExportScope
@@ -57,6 +65,51 @@ class DocumentFolderManagementTest {
                 pageRepo.savePages(id, listOf(page.copy(rotationDegrees = 90, processingSettingsJson = "{}")))
             }
         }
+    }
+
+    @Test
+    fun `page selections preserve order and reject invalid ranges`() {
+        assertEquals(listOf(0, 1, 2), parsePageRange("", 3))
+        assertEquals(listOf(3, 0, 1, 2), parsePageRange("4, 1–3, 2", 4))
+        listOf("1-6", "2-1", "-1", "0", "1,", "hello", "3-").forEach {
+            assertNull(parsePageRange(it, 4))
+        }
+    }
+
+    @Test
+    fun `remove pages keeps a nonempty contiguous source`() = runTest {
+        val f = TransferFixture()
+        f.seed("d", 3)
+        assertTrue(f.management.removePages("d", setOf("d1", "d2", "d3")) is AppResult.Error)
+        assertTrue(f.management.removePages("d", setOf("d2")) is AppResult.Success)
+        assertEquals(listOf("d1" to 1, "d3" to 2), f.pages.getByDocument("d").map { it.id to it.pageOrder })
+        assertEquals(2, f.docs.getById("d")?.pageCount)
+        assertTrue(f.storage.files.keys.none { "/d2/" in it })
+    }
+
+    @Test
+    fun `append either publishes all new pages or cleans up the staged files`() = runTest {
+        val f = TransferFixture()
+        f.seed("d", 1)
+        val before = f.storage.files.keys.toSet()
+        val reader = object : ImageSourceReader {
+            override suspend fun readOriginalBytes(sourceUri: String) =
+                if (sourceUri == "bad") AppResult.Error(AppError.Storage("Missing page"))
+                else AppResult.Success(ImagePayload(byteArrayOf(1), "jpg", 10, 10))
+        }
+        val processor = object : DocumentImageProcessor {
+            override suspend fun detectDocumentQuad(imageBytes: ByteArray) = AppResult.Success(DocumentQuad.DEFAULT_FULL_FRAME)
+            override suspend fun processImage(imageBytes: ByteArray, settings: ImageProcessingSettings,
+                maxDimensionPx: Int?) = AppResult.Success(ProcessedImageResult(imageBytes, 10, 10))
+        }
+        val first = CapturedPageDraft(sourceUri = "first")
+        val missing = CapturedPageDraft(sourceUri = "bad")
+        assertTrue(f.management.appendScans("d", listOf(first, missing), reader, processor) is AppResult.Error)
+        assertEquals(before, f.storage.files.keys)
+        assertEquals(1, f.pages.getByDocument("d").size)
+        assertTrue(f.management.appendScans("d", listOf(first, first), reader, processor) is AppResult.Success)
+        assertEquals(listOf(1, 2, 3), f.pages.getByDocument("d").map { it.pageOrder })
+        assertEquals(3, f.docs.getById("d")?.pageCount)
     }
 
     @Test

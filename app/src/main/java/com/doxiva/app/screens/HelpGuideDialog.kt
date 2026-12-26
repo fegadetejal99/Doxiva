@@ -70,8 +70,9 @@ private val doxivaHelpSections = listOf(
         icon = Icons.Outlined.DocumentScanner,
         bullets = listOf(
             "Tap Scan to capture single or multi-page documents with CameraX.",
-            "Import existing photos (Gallery) or PDFs (PDF button or Docs → ⋯ → Import).",
+            "Use + in Docs to import images or PDFs, scan, or create a folder.",
             "Share images or PDFs from any other app straight into Doxiva via the Android Share Sheet.",
+            "Tap Review after capture. Hold and drag thumbnails to reorder. Enable Review every crop in Settings → Scanning for guided editing.",
             "Inside any folder, tapping Scan automatically saves the new document into that folder."
         )
     ),
@@ -110,7 +111,10 @@ private val doxivaHelpSections = listOf(
         subtitle = "Nested hierarchy, Trash & alerts",
         icon = Icons.Outlined.FolderOpen,
         bullets = listOf(
-            "Switch between List and Grid views and sort from the Docs ⋯ menu.",
+            "Use the controls next to Favorites to sort, filter by date or type, and switch views.",
+            "Hold a document to select it. Use the action bar to delete, share, move, copy or merge. Tap the selection count to review.",
+            "In Merge, hold and drag documents to reorder. Export PDF previews the combined result without moving originals.",
+            "Open a document and swipe to read. Choose Pages to rearrange or select pages for rotation, extraction and deletion.",
             "Create nested folders, move documents between folders, or remove them back to the main list.",
             "Move to Folder lets you create a brand-new folder and move in one tap.",
             "Search live across folders, titles, categories, tags, issuer, recipient, and reference numbers.",
@@ -125,7 +129,7 @@ private val doxivaHelpSections = listOf(
         icon = Icons.Outlined.Share,
         bullets = listOf(
             "Export the Whole Document as PDF or the Current Page as JPG, PNG, or PDF.",
-            "Adjust the Compression slider (10%–90%) with live quality guidance.",
+            "Choose High, Balanced, Small or Custom. Choose pages with a range like 1, 3-5. Preview to check size and watermark.",
             "Watermark on Share stamps a light diagonal privacy watermark (default text in Settings, toggle per share).",
             "Save directly to your device or share to any app."
         )
@@ -137,6 +141,7 @@ private val doxivaHelpSections = listOf(
         icon = Icons.Outlined.PictureAsPdf,
         bullets = listOf(
             "Open any saved document → PDF to preview pages, sign, add note stamps, split, or lock.",
+            "Use Save for a PDF on your device. More tools → Save a copy to Docs creates image pages for further editing.",
             "Draw and save reusable transparent signatures; drag, pinch to resize, and rotate with your fingers.",
             "Includes Undo, page rotate/delete, merge PDFs, PDF-to-JPG export, and password protection."
         )
@@ -150,7 +155,7 @@ private val doxivaHelpSections = listOf(
             "By default, files are stored privately inside Doxiva's app storage (uninstalling deletes them unless backed up).",
             "Device Backup (.zip): export a portable .zip of all documents or restore one anytime.",
             "Backup Folder: pick a dedicated subfolder (e.g. Doxiva Backups) once and tap Back Up Now — no login needed.",
-            "Cloud Backup (Google Drive): optional, free direct sync using drive.file scope. View or clear recent sync logs inside Settings."
+            "In Backup & Restore, manage Google Drive sync separately from your ZIP backups. Logs are in Advanced sync options."
         )
     ),
     HelpSectionItem(
@@ -160,6 +165,7 @@ private val doxivaHelpSections = listOf(
         icon = Icons.Outlined.Lock,
         bullets = listOf(
             "Enable App PIN Lock (4–8 digits) with optional Biometric Unlock and auto-lock timeout.",
+            "Forgot PIN requires device authentication. Without it, you need your existing PIN.",
             "No ads and no mandatory accounts — camera is used only for scanning, and internet only when you enable Drive sync."
         )
     )

@@ -112,14 +112,20 @@ fun PageEnhanceEditor(
     onDismiss: () -> Unit,
     initialCropMode: Boolean = true,
     titleSuffix: String? = null,
+    allowApplyAll: Boolean = false,
     applyButtonLabel: String = "Apply"
 ) {
-    var settings by remember(page.id) { mutableStateOf(page.processingSettings) }
+    var settings by androidx.compose.runtime.saveable.rememberSaveable(
+        page.id,
+        stateSaver = androidx.compose.runtime.saveable.Saver<ImageProcessingSettings, String>(
+            save = { it.toJson() }, restore = { ImageProcessingSettings.fromJson(it) }
+        )
+    ) { mutableStateOf(page.processingSettings) }
     val undoStack = remember(page.id) { mutableStateListOf<ImageProcessingSettings>() }
     val redoStack = remember(page.id) { mutableStateListOf<ImageProcessingSettings>() }
 
-    var isEditingCrop by remember(page.id) { mutableStateOf(initialCropMode) }
-    var hasEditedCrop by remember(page.id) { mutableStateOf(false) }
+    var isEditingCrop by androidx.compose.runtime.saveable.rememberSaveable(page.id) { mutableStateOf(initialCropMode) }
+    var hasEditedCrop by androidx.compose.runtime.saveable.rememberSaveable(page.id) { mutableStateOf(false) }
     var splitCompare by remember { mutableStateOf(false) }
     var splitFraction by remember { mutableFloatStateOf(0.5f) }
     var isPeekingOriginal by remember { mutableStateOf(false) }
@@ -449,7 +455,7 @@ fun PageEnhanceEditor(
                         } else {
                             val showingOriginal = isPeekingOriginal && activeBefore != null
                             Image(
-                                bitmap = (if (showingOriginal) activeBefore!! else activeEnhanced).asImageBitmap(),
+                                bitmap = (if (showingOriginal) activeBefore else activeEnhanced).asImageBitmap(),
                                 contentDescription = "Page preview",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
@@ -509,7 +515,7 @@ fun PageEnhanceEditor(
                     Icon(Icons.Outlined.Crop, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        if (isEditingCrop) "Done" else "Crop",
+                        if (isEditingCrop) "Finish crop" else "Crop",
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         softWrap = false
@@ -594,7 +600,7 @@ fun PageEnhanceEditor(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Fine-Tune Adjustments (11 controls)")
+                    Text("Adjust")
                     Icon(
                         imageVector = if (showAdjustments) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                         contentDescription = null
@@ -615,6 +621,11 @@ fun PageEnhanceEditor(
                     AdjustmentSlider("Contrast", settings.contrast, 0.5f..2.0f, "${"%.2f".format(settings.contrast)}x") {
                         settings = settings.copy(contrast = it)
                     }
+                    var advanced by remember { mutableStateOf(false) }
+                    TextButton(onClick = { advanced = !advanced }) {
+                        Text(if (advanced) "Hide advanced adjustments" else "More adjustments")
+                    }
+                    if (advanced) {
                     AdjustmentSlider("Exposure", settings.exposure, -1.0f..1.0f, "${"%.2f".format(settings.exposure)} EV") {
                         settings = settings.copy(exposure = it)
                     }
@@ -644,6 +655,7 @@ fun PageEnhanceEditor(
                             settings = settings.copy(bwThreshold = it)
                         }
                     }
+                    }
                 }
             }
 
@@ -653,7 +665,7 @@ fun PageEnhanceEditor(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)
             ) {
-                OutlinedButton(
+                if (allowApplyAll) OutlinedButton(
                     onClick = { onApplyToAll(settings) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier.weight(1f).height(40.dp)

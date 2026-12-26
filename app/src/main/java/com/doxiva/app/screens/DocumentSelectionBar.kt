@@ -187,7 +187,7 @@ internal fun DocumentSelectionBar(
         } else {
             MergeSheet(
                 pageRepository, storage,
-                order, title, trash, folders.find { it.id == folderId }?.name ?: "Docs",
+                order, title, trash, folders, folders.find { it.id == folderId }?.name ?: "Docs",
                 onTitle = { title = it },
                 onOrder = { order = it },
                 onTrash = { trash = it },
@@ -197,15 +197,15 @@ internal fun DocumentSelectionBar(
                 onMerge = {
                     runAction("Merging documents…") {
                         when (val result = management.combinePages(
-                            order.map { it.id }, title.trim(), folderId, trashOriginals = trash
+                            order.map { it.id }, title.trim(), folderId, trashOriginals = trash,
+                            onProgress = { n, total -> busy = "Merging page $n of $total" }
                         )) {
                             is AppResult.Success -> {
                                 onSelected(emptySet())
                                 onOpen(result.data)
                             }
                             is AppResult.Error -> {
-                                order = emptyList()
-                                feedback(result, null)
+                                android.widget.Toast.makeText(context, result.error.message, android.widget.Toast.LENGTH_LONG).show()
                             }
                         }
                     }
@@ -245,21 +245,32 @@ private fun RowScope.SelectionAction(
     }
 }
 
-private suspend fun shareDocuments(
+internal suspend fun shareDocuments(
     context: Context, documents: List<Document>, exporter: DocumentExportService,
     preferences: UserPreferencesRepository
 ): AppResult<Unit> {
     val watermark = if (preferences.watermarkOnShareEnabled.first())
         preferences.watermarkText.first().ifBlank { "For verification only" } else null
+    val options = context.getSharedPreferences("workflow", Context.MODE_PRIVATE)
+    val quality = options.getString("quality", "High")
+    val level = when (quality) {
+        "Small" -> 80
+        "Custom" -> options.getInt("compression", 50)
+        else -> 45
+    }
     val uris = ArrayList<Uri>()
     val directory = File(context.cacheDir, "pdf_exports/${UUID.randomUUID()}")
     for ((index, doc) in documents.withIndex()) {
-        val request = ExportRequest(doc.id, doc.title, ExportScope.WHOLE_DOCUMENT, watermarkText = watermark)
+        val request = ExportRequest(
+            doc.id, doc.title, ExportScope.WHOLE_DOCUMENT,
+            pdfPreset = if (quality == "High") DocumentPdfExportPreset.NORMAL else DocumentPdfExportPreset.COMPRESSED,
+            compressionPercent = level, watermarkText = watermark
+        )
         when (val result = exporter.exportCombined(request, listOf(doc.id))) {
             is AppResult.Error -> return result
             is AppResult.Success -> uris.add(withContext(Dispatchers.IO) {
                 directory.mkdirs()
-                val file = File(directory, "${index + 1}-${result.data.fileName}")
+                val file = File(directory, if (documents.size == 1) result.data.fileName else "${index + 1}-${result.data.fileName}")
                 file.writeBytes(result.data.bytes)
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             })
@@ -277,11 +288,12 @@ private suspend fun shareDocuments(
 @Composable
 private fun MergeSheet(
     pageRepository: DocumentPageRepository, storage: StorageAdapter,
-    documents: List<Document>, title: String, trash: Boolean, destination: String,
+    documents: List<Document>, title: String, trash: Boolean, folders: List<Folder>, destination: String,
     onTitle: (String) -> Unit, onOrder: (List<Document>) -> Unit,
     onTrash: (Boolean) -> Unit, onFolder: () -> Unit,
     onDismiss: () -> Unit, onExport: () -> Unit, onMerge: () -> Unit
 ) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     var sorting by remember { mutableStateOf(false) }
     fun move(from: Int, to: Int) {
         onOrder(documents.toMutableList().apply { add(to, removeAt(from)) })
@@ -300,7 +312,9 @@ private fun MergeSheet(
                 IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "Cancel merge") }
             }
             LazyColumn(
-                Modifier.weight(1f, fill = false).fillMaxWidth(),
+                modifier = Modifier.weight(1f, fill = false).fillMaxWidth()
+                    .reorderList(listState, documents.map { it.id }, onMove = ::move),
+                state = listState,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(vertical = 12.dp)
             ) {
@@ -310,7 +324,7 @@ private fun MergeSheet(
                         label = { Text("Document name") }, shape = RoundedCornerShape(14.dp)
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Document order", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                        Text("Hold and drag to reorder", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                         Box {
                             TextButton(onClick = { sorting = true }) {
                                 Icon(Icons.AutoMirrored.Outlined.Sort, null, Modifier.size(18.dp))
@@ -344,6 +358,7 @@ private fun MergeSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            Icon(Icons.Outlined.DragIndicator, "Hold and drag to reorder", Modifier.size(18.dp))
                             MergePreview(doc, pageRepository, storage)
                             Column(Modifier.weight(1f)) {
                                 Text("${index + 1}. ${doc.title}", maxLines = 2,
@@ -351,6 +366,10 @@ private fun MergeSheet(
                                 Text("${doc.pageCount} ${if (doc.pageCount == 1) "page" else "pages"}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (documents.any { it.folderId != documents.first().folderId }) {
+                                    Text(folders.find { it.id == doc.folderId }?.name ?: "Docs",
+                                        maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     IconButton(enabled = index > 0, onClick = { move(index, index - 1) }) {
                                         Icon(Icons.Outlined.KeyboardArrowUp, "Move ${doc.title} up")
@@ -408,12 +427,12 @@ private fun MergePreview(doc: Document, repository: DocumentPageRepository, stor
     }
     val first = pages?.firstOrNull()
     val thumbnail by produceState<Bitmap?>(null, first, doc.updatedAt) {
-        value = first?.let { loadMergeThumbnail(it, storage) }
+        value = first?.let { loadPageThumbnail(it, storage) }
     }
     Surface(
         onClick = { expanded = true },
         enabled = first != null,
-        modifier = Modifier.width(92.dp).height(122.dp),
+        modifier = Modifier.width(80.dp).height(108.dp),
         shape = RoundedCornerShape(6.dp),
         color = MaterialTheme.colorScheme.surface,
         shadowElevation = 1.dp
@@ -442,7 +461,7 @@ private fun MergePreview(doc: Document, repository: DocumentPageRepository, stor
     }
 }
 
-private suspend fun loadMergeThumbnail(page: DocumentPage, storage: StorageAdapter): Bitmap? =
+internal suspend fun loadPageThumbnail(page: DocumentPage, storage: StorageAdapter): Bitmap? =
     withContext(Dispatchers.IO) {
         val refs = listOfNotNull(
             DocumentStorageLayout.pageThumbnailRef(page.documentId, page.id),

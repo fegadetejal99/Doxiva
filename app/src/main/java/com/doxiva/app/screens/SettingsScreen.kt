@@ -133,6 +133,7 @@ fun SettingsScreen(
     var showLogsDialog by remember { mutableStateOf(false) }
     var showDriveGuideDialog by remember { mutableStateOf(false) }
     var showHelpGuideDialog by remember { mutableStateOf(false) }
+    var confirmDisable by remember { mutableStateOf(false) }
     var showSetPinDialog by remember { mutableStateOf(false) }
     var cloudBackupExpanded by remember(driveState, autoSyncEnabled) {
         mutableStateOf(autoSyncEnabled || driveState is GoogleDriveConnectionState.Connected)
@@ -140,6 +141,16 @@ fun SettingsScreen(
     var backupMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
+    val workflow = remember { context.getSharedPreferences("workflow", android.content.Context.MODE_PRIVATE) }
+    var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var restoreWarning by remember { mutableStateOf(false) }
+    var advancedSync by remember { mutableStateOf(false) }
+    var lastBackup by remember { mutableStateOf(workflow.getLong("lastBackup", 0L)) }
+    fun recordBackup() {
+        lastBackup = System.currentTimeMillis()
+        workflow.edit().putLong("lastBackup", lastBackup).apply()
+    }
+    androidx.activity.compose.BackHandler(enabled = section != null) { section = null }
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
@@ -149,7 +160,7 @@ fun SettingsScreen(
                     backupRestoreService.exportBackup(out)
                 }
                 backupMessage = when (res) {
-                    is AppResult.Success -> "Exported backup (${res.data} documents)"
+                    is AppResult.Success -> { recordBackup(); "Exported backup (${res.data} documents)" }
                     is AppResult.Error -> res.error.message
                     null -> "Unable to open destination file"
                 }
@@ -205,10 +216,12 @@ fun SettingsScreen(
         }
     }
 
+    val scroll = rememberScrollState()
+    androidx.compose.runtime.LaunchedEffect(section) { scroll.scrollTo(0) }
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .padding(horizontal = DoxivaSpacing.md, vertical = DoxivaSpacing.sm),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -218,19 +231,41 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             onBack?.let { back ->
-                IconButton(onClick = back) {
+                IconButton(onClick = { if (section != null) section = null else back() }) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                 }
             }
             Text(
-                text = "Settings",
+                text = section ?: "Settings",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onBackground
             )
         }
 
+        if (section == null) {
+            val summary = listOf(
+                "Appearance" to themeMode.name.lowercase().replaceFirstChar { it.uppercase() },
+                "Scanning" to "Crop, filters and document names",
+                "Sharing" to "PDF quality and export preferences",
+                "Backup & Restore" to if (lastBackup == 0L) "Device backup and Google Drive" else "Last backup • " + dateFormat.format(Date(lastBackup)),
+                "Security & Privacy" to if (securityState.appLockEnabled) "App lock enabled" else "App lock off",
+                "About" to "Help and feature guide"
+            )
+            summary.forEach { (label, description) ->
+                Card(onClick = { section = label }, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(label, style = MaterialTheme.typography.titleMedium)
+                            Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text("›", style = MaterialTheme.typography.headlineSmall)
+                    }
+                }
+            }
+        }
+        if (section == "Scanning" || section == "Sharing") WorkflowOptions(workflow, section == "Scanning")
         // 1. Appearance — compact segmented selector
-        SettingsSection(title = "Appearance") {
+        if (section == "Appearance") SettingsSection(title = "Appearance") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -266,7 +301,9 @@ fun SettingsScreen(
         }
 
         // 2. Backup & Restore — unified local + folder + optional Google Drive
-        SettingsSection(title = "Backup & Restore") {
+        if (section == "Backup & Restore") SettingsSection(title = "Backup & Restore") {
+            Text(if (lastBackup == 0L) "No backup recorded on this device"
+                else "Last device backup • " + dateFormat.format(Date(lastBackup)), Modifier.padding(14.dp))
             // Storage overview
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -300,7 +337,7 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f).height(40.dp)
                     ) { Text("Export .zip") }
                     OutlinedButton(
-                        onClick = { restoreBackupLauncher.launch(arrayOf("application/zip")) },
+                        onClick = { restoreWarning = true },
                         modifier = Modifier.weight(1f).height(40.dp)
                     ) { Text("Restore .zip") }
                 }
@@ -364,7 +401,7 @@ fun SettingsScreen(
                                             backupRestoreService.exportBackup(out)
                                         } ?: error("Unable to open backup file stream")
                                         when (res) {
-                                            is AppResult.Success -> "Backed up ${res.data} docs to ${folderLabel ?: "folder"}"
+                                            is AppResult.Success -> { recordBackup(); "Backed up ${res.data} docs to ${folderLabel ?: "folder"}" }
                                             is AppResult.Error -> res.error.message
                                         }
                                     }
@@ -398,7 +435,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Cloud Backup (Google Drive)", style = MaterialTheme.typography.bodyLarge)
+                        Text("Google Drive sync", style = MaterialTheme.typography.bodyLarge)
                         Text(
                             text = if (cloudBackupExpanded) {
                                 when (val s = driveState) {
@@ -407,27 +444,17 @@ fun SettingsScreen(
                                     is GoogleDriveConnectionState.NeedsReauthorization -> s.reason
                                 }
                             } else {
-                                "Off • stored on this device only"
+                                if (driveState is GoogleDriveConnectionState.Connected) "Connected" else "Not connected"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    Switch(
-                        checked = cloudBackupExpanded,
-                        onCheckedChange = { enabled ->
-                            cloudBackupExpanded = enabled
-                            if (!enabled) {
-                                scope.launch {
-                                    preferencesRepository.setAutoSyncEnabled(false)
-                                    DoxivaSyncScheduler.setAutoSyncEnabled(context, false)
-                                }
-                            }
-                        }
-                    )
+                    TextButton(onClick = { cloudBackupExpanded = !cloudBackupExpanded }) {
+                        Text(if (cloudBackupExpanded) "Hide" else "Manage")
+                    }
                 }
-
                 if (cloudBackupExpanded) {
                     driveUsage?.let { dUsage ->
                         val usedMb = dUsage.usedBytes / (1024f * 1024f)
@@ -496,16 +523,14 @@ fun SettingsScreen(
                                 modifier = Modifier.height(40.dp),
                                 onClick = {
                                     scope.launch {
+                                        preferencesRepository.setAutoSyncEnabled(false)
+                                        DoxivaSyncScheduler.setAutoSyncEnabled(context, false)
                                         googleAuthManager.disconnect()
                                         driveStatusMessage = "Disconnected"
                                     }
                                 }
                             ) { Text("Disconnect") }
                         }
-                        OutlinedButton(
-                            modifier = Modifier.height(40.dp),
-                            onClick = { showLogsDialog = true }
-                        ) { Text("Logs (${syncLogs.size})") }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -524,15 +549,17 @@ fun SettingsScreen(
                             }
                         )
                     }
-                    TextButton(onClick = { showDriveGuideDialog = true }) {
-                        Text("Setup guide for Google Drive sync")
+                    TextButton(onClick = { advancedSync = !advancedSync }) { Text("Advanced sync options") }
+                    if (advancedSync) {
+                        TextButton(onClick = { showLogsDialog = true }) { Text("Logs (${syncLogs.size})") }
+                        TextButton(onClick = { showDriveGuideDialog = true }) { Text("Developer setup guide") }
                     }
                 }
             }
         }
 
         // 3. Security & Privacy — combined into one tidy card
-        SettingsSection(title = "Security & Privacy") {
+        if (section == "Security & Privacy") SettingsSection(title = "Security & Privacy") {
             Column(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -553,7 +580,7 @@ fun SettingsScreen(
                     Switch(
                         checked = securityState.appLockEnabled,
                         onCheckedChange = { checked ->
-                            if (checked) showSetPinDialog = true else pinLockManager.disableAppLock()
+                            if (checked) showSetPinDialog = true else confirmDisable = true
                         }
                     )
                 }
@@ -648,7 +675,7 @@ fun SettingsScreen(
         }
 
         // 4. About & Help
-        SettingsSection(title = "About") {
+        if (section == "About") SettingsSection(title = "About") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -690,6 +717,18 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(DoxivaSpacing.md))
     }
 
+    if (restoreWarning) {
+        AlertDialog(
+            onDismissRequest = { restoreWarning = false },
+            title = { Text("Restore from a ZIP backup?") },
+            text = { Text("This imports documents, folders and groups. Matching records may be updated. Save a backup of this device first.") },
+            confirmButton = { TextButton(onClick = {
+                restoreWarning = false
+                restoreBackupLauncher.launch(arrayOf("application/zip"))
+            }) { Text("Choose backup") } },
+            dismissButton = { TextButton(onClick = { restoreWarning = false }) { Text("Cancel") } }
+        )
+    }
     if (conflicts.isNotEmpty()) {
         val activeConflict = conflicts.first()
         AlertDialog(
@@ -797,6 +836,36 @@ fun SettingsScreen(
         )
     }
 
+    if (confirmDisable) {
+        var pin by remember { mutableStateOf("") }
+        var error by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { confirmDisable = false },
+            title = { Text("Turn off app lock?") },
+            text = {
+                Column {
+                    OutlinedTextField(pin, { if (it.length <= 8 && it.all(Char::isDigit)) pin = it },
+                        label = { Text("Current PIN") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    when (val result = pinLockManager.verifyAndUnlock(pin)) {
+                        is AppResult.Error -> error = result.error.message
+                        is AppResult.Success -> if (result.data) {
+                            pinLockManager.disableAppLock()
+                            confirmDisable = false
+                        } else error = "Incorrect PIN"
+                    }
+                }) { Text("Turn off") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDisable = false }) { Text("Cancel") } }
+        )
+    }
+
     if (showSetPinDialog) {
         var pin by remember { mutableStateOf("") }
         var confirmPin by remember { mutableStateOf("") }
@@ -866,4 +935,38 @@ private fun SettingsSection(
             Column(content = content)
         }
     }
+}
+
+@Composable
+private fun WorkflowOptions(prefs: android.content.SharedPreferences, scanning: Boolean) {
+    if (scanning) {
+        listOf("automaticCrop" to "Detect page edges automatically", "reviewCrops" to "Review every crop").forEach { (key, label) ->
+            var checked by remember(key) { mutableStateOf(prefs.getBoolean(key, key == "automaticCrop")) }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.weight(1f))
+                Switch(checked, { checked = it; prefs.edit().putBoolean(key, it).apply() })
+            }
+        }
+        var prefix by remember { mutableStateOf(prefs.getString("prefix", "Scan").orEmpty()) }
+        OutlinedTextField(prefix, {
+            prefix = it.take(50)
+            prefs.edit().putString("prefix", prefix.trim().ifBlank { "Scan" }).apply()
+        }, label = { Text("Default name before date and time") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    }
+    val key = if (scanning) "defaultFilter" else "quality"
+    val choices = if (scanning) com.doxiva.core.model.EnhancementMode.entries.map { it.name to it.label }
+        else listOf("High" to "High quality", "Balanced" to "Balanced", "Small" to "Small file", "Custom" to "Custom compression")
+    var chosen by remember(key) { mutableStateOf(prefs.getString(key, if (scanning) "AUTO_ENHANCE" else "High")) }
+    Text(if (scanning) "Default camera filter" else "Default PDF quality", style = MaterialTheme.typography.titleMedium)
+    choices.forEach { (id, label) ->
+        Row(Modifier.fillMaxWidth().clickable { chosen = id; prefs.edit().putString(key, id).apply() },
+            verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.RadioButton(chosen == id, onClick = {
+                chosen = id
+                prefs.edit().putString(key, id).apply()
+            })
+            Text(label)
+        }
+    }
+    if (!scanning) Text("Change the watermark in Security & Privacy. You can also adjust it during export.")
 }

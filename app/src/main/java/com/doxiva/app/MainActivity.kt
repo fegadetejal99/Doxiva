@@ -62,15 +62,20 @@ class MainActivity : FragmentActivity() {
                 ThemeMode.DARK -> true
             }
 
+            val navController = androidx.navigation.compose.rememberNavController()
+            val screens = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
             DoxivaTheme(darkTheme = darkTheme) {
                 if (isLocked) {
                     LockScreen(pinLockManager = container.pinLockManager)
                 } else {
-                    DoxivaAppShell(
-                        container = container,
-                        incomingShareUris = pendingShareUris,
-                        onIncomingShareHandled = { pendingShareUris = emptyList() }
-                    )
+                    screens.SaveableStateProvider("unlocked") {
+                        DoxivaAppShell(
+                            navController = navController,
+                            container = container,
+                            incomingShareUris = pendingShareUris,
+                            onIncomingShareHandled = { pendingShareUris = emptyList() }
+                        )
+                    }
                 }
             }
         }

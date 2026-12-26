@@ -207,20 +207,16 @@ fun LockScreen(
                     if (canUseBiometric) {
                         "Verify with your device lock screen credentials to reset Doxiva's PIN without losing any documents."
                     } else {
-                        "Device credentials are not configured. You can reset the app lock PIN safely without deleting your documents."
+                        "Device verification is unavailable. Use your existing PIN to unlock. PIN recovery requires a verified device credential or biometric."
                     }
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = canUseBiometric, onClick = {
                     showRecoveryDialog = false
-                    if (canUseBiometric) {
-                        triggerBiometric { pinLockManager.disableAppLock() }
-                    } else {
-                        pinLockManager.disableAppLock()
-                    }
+                    triggerBiometric { pinLockManager.disableAppLock() }
                 }) {
-                    Text(if (canUseBiometric) "Verify & Reset PIN" else "Reset App Lock")
+                    Text("Verify & Reset PIN")
                 }
             },
             dismissButton = {

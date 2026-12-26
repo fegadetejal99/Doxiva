@@ -293,6 +293,11 @@ class ScanSessionManager(
                     imageBytes = payload.bytes,
                     settings = draft.processingSettings
                 )
+                if (processedResult is AppResult.Error) {
+                    storageCoordinator.permanentlyDeleteDocument(documentId)
+                    _state.update { it.copy(isSaving = false, errorMessage = processedResult.error.message) }
+                    return processedResult
+                }
                 if (processedResult is AppResult.Success) {
                     processedBytes = processedResult.data.bytes
                     outWidth = processedResult.data.widthPx

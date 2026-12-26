@@ -1,6 +1,9 @@
 package com.doxiva.app.screens
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,6 +23,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
@@ -92,7 +97,10 @@ fun SettingsScreen(
         .collectAsStateWithLifecycle(initialValue = false)
     val watermarkText by preferencesRepository.watermarkText
         .collectAsStateWithLifecycle(initialValue = "For verification only")
+    val backupFolderUri by preferencesRepository.backupFolderUri
+        .collectAsStateWithLifecycle(initialValue = null)
     var watermarkDraft by remember(watermarkText) { mutableStateOf(watermarkText) }
+    var isBackingUpToFolder by remember { mutableStateOf(false) }
     val securityState by pinLockManager.securityState.collectAsStateWithLifecycle()
     val driveState by googleAuthManager.connectionState.collectAsStateWithLifecycle()
     val syncLogs by syncService.observeLogs(20).collectAsStateWithLifecycle(initialValue = emptyList())
@@ -123,7 +131,12 @@ fun SettingsScreen(
     var isSyncing by remember { mutableStateOf(false) }
     var conflicts by remember { mutableStateOf<List<SyncConflict>>(emptyList()) }
     var showLogsDialog by remember { mutableStateOf(false) }
+    var showDriveGuideDialog by remember { mutableStateOf(false) }
+    var showHelpGuideDialog by remember { mutableStateOf(false) }
     var showSetPinDialog by remember { mutableStateOf(false) }
+    var cloudBackupExpanded by remember(driveState, autoSyncEnabled) {
+        mutableStateOf(autoSyncEnabled || driveState is GoogleDriveConnectionState.Connected)
+    }
     var backupMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -162,6 +175,21 @@ fun SettingsScreen(
         }
     }
 
+    val pickBackupFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                context.contentResolver.takePersistableUriPermission(uri, flags)
+            }
+            scope.launch {
+                preferencesRepository.setBackupFolderUri(uri.toString())
+                backupMessage = "Backup folder saved"
+            }
+        }
+    }
+
     val consentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
@@ -181,8 +209,10 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(DoxivaSpacing.md)
+            .padding(horizontal = DoxivaSpacing.md, vertical = DoxivaSpacing.sm),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Header
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
@@ -194,71 +224,389 @@ fun SettingsScreen(
             }
             Text(
                 text = "Settings",
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onBackground
             )
         }
-        Spacer(modifier = Modifier.height(DoxivaSpacing.lg))
 
-        Text(
-            text = "Appearance",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Column(modifier = Modifier.padding(DoxivaSpacing.sm)) {
+        // 1. Appearance — compact segmented selector
+        SettingsSection(title = "Appearance") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 ThemeMode.entries.forEach { mode ->
                     val label = when (mode) {
-                        ThemeMode.SYSTEM -> "Follow system"
+                        ThemeMode.SYSTEM -> "System"
                         ThemeMode.LIGHT -> "Light"
                         ThemeMode.DARK -> "Dark"
                     }
-                    Row(
+                    val selected = themeMode == mode
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                scope.launch { preferencesRepository.setThemeMode(mode) }
-                            }
-                            .padding(horizontal = DoxivaSpacing.sm, vertical = DoxivaSpacing.xs),
-                        verticalAlignment = Alignment.CenterVertically
+                            .weight(1f)
+                            .clickable { scope.launch { preferencesRepository.setThemeMode(mode) } }
                     ) {
-                        RadioButton(
-                            selected = themeMode == mode,
-                            onClick = {
-                                scope.launch { preferencesRepository.setThemeMode(mode) }
-                            }
-                        )
-                        Spacer(modifier = Modifier.width(DoxivaSpacing.sm))
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.bodyLarge
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .padding(vertical = 10.dp)
+                                .fillMaxWidth(),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(DoxivaSpacing.lg))
-
-        Text(
-            text = "Privacy & Sharing",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp)
-        ) {
+        // 2. Backup & Restore — unified local + folder + optional Google Drive
+        SettingsSection(title = "Backup & Restore") {
+            // Storage overview
             Column(
-                modifier = Modifier.padding(DoxivaSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val usageText = localUsage?.let {
+                    val mb = it.usedBytes / (1024f * 1024f)
+                    val availGb = it.availableBytes / (1024f * 1024f * 1024f)
+                    "${"%.1f".format(mb)} MB used • ${"%.1f".format(availGb)} GB free"
+                } ?: "Private app storage"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Device Backup (.zip)", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            usageText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                backupMessage?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { exportBackupLauncher.launch("doxiva_backup.zip") },
+                        modifier = Modifier.weight(1f).height(40.dp)
+                    ) { Text("Export .zip") }
+                    OutlinedButton(
+                        onClick = { restoreBackupLauncher.launch(arrayOf("application/zip")) },
+                        modifier = Modifier.weight(1f).height(40.dp)
+                    ) { Text("Restore .zip") }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+            // Quick Backup Folder (SAF)
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val folderLabel = remember(backupFolderUri) {
+                    val raw = backupFolderUri ?: return@remember null
+                    runCatching {
+                        val docId = DocumentsContract.getTreeDocumentId(Uri.parse(raw))
+                        docId.substringAfterLast(':').ifBlank { docId }
+                    }.getOrElse { raw }
+                }
+                Text("Backup Folder", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = if (folderLabel != null) {
+                        "Saving to: $folderLabel"
+                    } else {
+                        "Optional — create a new subfolder (e.g. Doxiva Backups)."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (isBackingUpToFolder) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = !isBackingUpToFolder,
+                        onClick = { pickBackupFolderLauncher.launch(null) },
+                        modifier = Modifier.height(40.dp)
+                    ) { Text(if (backupFolderUri == null) "Choose Folder" else "Change") }
+                    if (backupFolderUri != null) {
+                        Button(
+                            enabled = !isBackingUpToFolder,
+                            modifier = Modifier.height(40.dp),
+                            onClick = {
+                                val treeUriStr = backupFolderUri ?: return@Button
+                                scope.launch {
+                                    isBackingUpToFolder = true
+                                    val result = runCatching {
+                                        val treeUri = Uri.parse(treeUriStr)
+                                        val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                                            treeUri,
+                                            DocumentsContract.getTreeDocumentId(treeUri)
+                                        )
+                                        val fileName = "Doxiva_Backup_${SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())}.zip"
+                                        val targetUri = DocumentsContract.createDocument(
+                                            context.contentResolver,
+                                            parentDocUri,
+                                            "application/zip",
+                                            fileName
+                                        ) ?: error("Unable to create backup file in selected folder")
+                                        val res = context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                                            backupRestoreService.exportBackup(out)
+                                        } ?: error("Unable to open backup file stream")
+                                        when (res) {
+                                            is AppResult.Success -> "Backed up ${res.data} docs to ${folderLabel ?: "folder"}"
+                                            is AppResult.Error -> res.error.message
+                                        }
+                                    }
+                                    backupMessage = result.getOrElse { it.message ?: "Backup failed" }
+                                    isBackingUpToFolder = false
+                                }
+                            }
+                        ) { Text("Back Up Now") }
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    preferencesRepository.setBackupFolderUri(null)
+                                    backupMessage = "Backup folder cleared"
+                                }
+                            }
+                        ) { Text("Clear") }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+            // Cloud Backup toggle (Google Drive OAuth)
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Cloud Backup (Google Drive)", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = if (cloudBackupExpanded) {
+                                when (val s = driveState) {
+                                    is GoogleDriveConnectionState.Connected -> "Connected"
+                                    is GoogleDriveConnectionState.Disconnected -> "Not connected"
+                                    is GoogleDriveConnectionState.NeedsReauthorization -> s.reason
+                                }
+                            } else {
+                                "Off • stored on this device only"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = cloudBackupExpanded,
+                        onCheckedChange = { enabled ->
+                            cloudBackupExpanded = enabled
+                            if (!enabled) {
+                                scope.launch {
+                                    preferencesRepository.setAutoSyncEnabled(false)
+                                    DoxivaSyncScheduler.setAutoSyncEnabled(context, false)
+                                }
+                            }
+                        }
+                    )
+                }
+
+                if (cloudBackupExpanded) {
+                    driveUsage?.let { dUsage ->
+                        val usedMb = dUsage.usedBytes / (1024f * 1024f)
+                        val availGb = dUsage.availableBytes / (1024f * 1024f * 1024f)
+                        Text(
+                            text = "Drive: ${"%.1f".format(usedMb)} MB used • ${"%.1f".format(availGb)} GB free",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = "Last sync: ${lastSyncedAt?.let { dateFormat.format(Date(it)) } ?: "Never"} • Pending: $pendingCount" +
+                            if (failedCount > 0) " • Failed: $failedCount" else "" +
+                            if (conflictCount > 0) " • Conflicts: $conflictCount" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    driveStatusMessage?.let { msg ->
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    if (isSyncing) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (driveState !is GoogleDriveConnectionState.Connected) {
+                            Button(
+                                modifier = Modifier.height(40.dp),
+                                onClick = {
+                                    scope.launch {
+                                        when (val res = googleAuthManager.requestDriveAuthorization()) {
+                                            is AppResult.Success -> when (val outcome = res.data) {
+                                                is DriveConnectOutcome.Connected ->
+                                                    driveStatusMessage = "Connected to Google Drive"
+                                                is DriveConnectOutcome.NeedsUserConsent ->
+                                                    consentLauncher.launch(
+                                                        IntentSenderRequest.Builder(outcome.pendingIntent).build()
+                                                    )
+                                            }
+                                            is AppResult.Error -> driveStatusMessage = res.error.message
+                                        }
+                                    }
+                                }
+                            ) { Text("Connect Drive") }
+                        } else {
+                            Button(
+                                enabled = !isSyncing,
+                                modifier = Modifier.height(40.dp),
+                                onClick = {
+                                    scope.launch {
+                                        isSyncing = true
+                                        val res = syncService.syncNow()
+                                        driveStatusMessage = when (res) {
+                                            is AppResult.Success -> {
+                                                val s = res.data
+                                                "Synced: ${s.uploadedCount} up, ${s.downloadedCount} down, ${s.failedCount} failed"
+                                            }
+                                            is AppResult.Error -> res.error.message
+                                        }
+                                        val cRes = syncService.getConflicts()
+                                        if (cRes is AppResult.Success) conflicts = cRes.data
+                                        isSyncing = false
+                                    }
+                                }
+                            ) { Text("Sync Now") }
+                            OutlinedButton(
+                                modifier = Modifier.height(40.dp),
+                                onClick = {
+                                    scope.launch {
+                                        googleAuthManager.disconnect()
+                                        driveStatusMessage = "Disconnected"
+                                    }
+                                }
+                            ) { Text("Disconnect") }
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.height(40.dp),
+                            onClick = { showLogsDialog = true }
+                        ) { Text("Logs (${syncLogs.size})") }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Auto-sync in background", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = autoSyncEnabled,
+                            enabled = driveState is GoogleDriveConnectionState.Connected,
+                            onCheckedChange = { enabled ->
+                                scope.launch {
+                                    preferencesRepository.setAutoSyncEnabled(enabled)
+                                    DoxivaSyncScheduler.setAutoSyncEnabled(context, enabled)
+                                }
+                            }
+                        )
+                    }
+                    TextButton(onClick = { showDriveGuideDialog = true }) {
+                        Text("Setup guide for Google Drive sync")
+                    }
+                }
+            }
+        }
+
+        // 3. Security & Privacy — combined into one tidy card
+        SettingsSection(title = "Security & Privacy") {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("App PIN Lock", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            if (securityState.appLockEnabled) "Enabled" else "Off",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = securityState.appLockEnabled,
+                        onCheckedChange = { checked ->
+                            if (checked) showSetPinDialog = true else pinLockManager.disableAppLock()
+                        }
+                    )
+                }
+
+                if (securityState.appLockEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Biometric Unlock", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = securityState.biometricEnabled,
+                            onCheckedChange = { pinLockManager.setBiometricEnabled(it) }
+                        )
+                    }
+                    Text(
+                        "Auto-lock timeout",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AutoLockTimeout.entries.forEach { timeout ->
+                            val selected = securityState.autoLockTimeout == timeout
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { pinLockManager.setAutoLockTimeout(timeout) }
+                            ) {
+                                Text(
+                                    text = timeout.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -268,12 +616,12 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Watermark on Share", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "Stamp a light diagonal privacy watermark on shared/exported files.",
+                            "Light diagonal stamp on exported/shared files",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Spacer(modifier = Modifier.width(DoxivaSpacing.sm))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Switch(
                         checked = watermarkOnShareEnabled,
                         onCheckedChange = { enabled ->
@@ -289,309 +637,57 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(
                             enabled = watermarkDraft.trim() != watermarkText.trim(),
-                            onClick = {
-                                scope.launch { preferencesRepository.setWatermarkText(watermarkDraft) }
-                            }
-                        ) {
-                            Text("Save text")
-                        }
+                            onClick = { scope.launch { preferencesRepository.setWatermarkText(watermarkDraft) } }
+                        ) { Text("Save text") }
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(DoxivaSpacing.lg))
-
-        Text(
-            text = "Cloud Storage (Optional)",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(DoxivaSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)
+        // 4. About & Help
+        SettingsSection(title = "About") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showHelpGuideDialog = true }
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = when (val s = driveState) {
-                        is GoogleDriveConnectionState.Connected -> "Google Drive: Connected"
-                        is GoogleDriveConnectionState.Disconnected -> "Local storage only (Default)"
-                        is GoogleDriveConnectionState.NeedsReauthorization -> "Google Drive: ${s.reason}"
-                    },
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                localUsage?.let { usage ->
-                    val mb = usage.usedBytes / (1024f * 1024f)
-                    val availGb = usage.availableBytes / (1024f * 1024f * 1024f)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Help & Feature Guide", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        text = "Local storage: ${"%.1f".format(mb)} MB used (${"%.1f".format(availGb)} GB free)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                driveUsage?.let { dUsage ->
-                    val usedMb = dUsage.usedBytes / (1024f * 1024f)
-                    val availGb = dUsage.availableBytes / (1024f * 1024f * 1024f)
-                    Text(
-                        text = "Google Drive: ${"%.1f".format(usedMb)} MB used (${"%.1f".format(availGb)} GB free)",
-                        style = MaterialTheme.typography.bodyMedium,
+                        "Learn how to use every Doxiva feature",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Text(
-                    text = "Last synced: ${lastSyncedAt?.let { dateFormat.format(Date(it)) } ?: "Never"} • Pending: $pendingCount • Failed: $failedCount" +
-                        if (conflictCount > 0) " • Conflicts: $conflictCount" else "",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    "Open",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
                 )
-                driveStatusMessage?.let { msg ->
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)) {
-                    if (driveState !is GoogleDriveConnectionState.Connected) {
-                        Button(onClick = {
-                            scope.launch {
-                                when (val res = googleAuthManager.requestDriveAuthorization()) {
-                                    is AppResult.Success -> when (val outcome = res.data) {
-                                        is DriveConnectOutcome.Connected ->
-                                            driveStatusMessage = "Connected to Google Drive"
-                                        is DriveConnectOutcome.NeedsUserConsent ->
-                                            consentLauncher.launch(
-                                                IntentSenderRequest.Builder(outcome.pendingIntent).build()
-                                            )
-                                    }
-                                    is AppResult.Error -> driveStatusMessage = res.error.message
-                                }
-                            }
-                        }) {
-                            Text("Connect Google Drive")
-                        }
-                    } else {
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                googleAuthManager.disconnect()
-                                driveStatusMessage = "Disconnected from Google Drive"
-                            }
-                        }) {
-                            Text("Disconnect")
-                        }
-                    }
-                }
-
-                if (isSyncing) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)) {
-                    Button(
-                        enabled = !isSyncing && driveState is GoogleDriveConnectionState.Connected,
-                        onClick = {
-                            scope.launch {
-                                isSyncing = true
-                                val res = syncService.syncNow()
-                                driveStatusMessage = when (res) {
-                                    is AppResult.Success -> {
-                                        val s = res.data
-                                        "Synced: ${s.uploadedCount} up, ${s.downloadedCount} down, ${s.conflictCount} conflicts, ${s.failedCount} failed"
-                                    }
-                                    is AppResult.Error -> res.error.message
-                                }
-                                val cRes = syncService.getConflicts()
-                                if (cRes is AppResult.Success) conflicts = cRes.data
-                                isSyncing = false
-                            }
-                        }
-                    ) {
-                        Text("Sync Now")
-                    }
-                    OutlinedButton(onClick = { showLogsDialog = true }) {
-                        Text("Sync Logs (${syncLogs.size})")
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Automatic Background Sync", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            "Disabled by default; runs only when connected",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = autoSyncEnabled,
-                        onCheckedChange = { enabled ->
-                            scope.launch {
-                                preferencesRepository.setAutoSyncEnabled(enabled)
-                                DoxivaSyncScheduler.setAutoSyncEnabled(context, enabled)
-                            }
-                        }
-                    )
-                }
             }
-        }
-
-        Spacer(modifier = Modifier.height(DoxivaSpacing.lg))
-
-        Text(
-            text = "Backup & Restore",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(DoxivaSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                backupMessage?.let { msg ->
-                    Text(msg, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)) {
-                    OutlinedButton(
-                        onClick = { exportBackupLauncher.launch("doxiva_backup.zip") },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Export Backup")
-                    }
-                    OutlinedButton(
-                        onClick = { restoreBackupLauncher.launch(arrayOf("application/zip")) },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Restore Backup")
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(DoxivaSpacing.lg))
-
-        Text(
-            text = "Security & Privacy",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(DoxivaSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Application PIN Lock", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            if (securityState.appLockEnabled) "Enabled" else "Disabled",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = securityState.appLockEnabled,
-                        onCheckedChange = { checked ->
-                            if (checked) {
-                                showSetPinDialog = true
-                            } else {
-                                pinLockManager.disableAppLock()
-                            }
-                        }
-                    )
-                }
-
-                if (securityState.appLockEnabled) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Biometric Unlock", style = MaterialTheme.typography.bodyLarge)
-                        Switch(
-                            checked = securityState.biometricEnabled,
-                            onCheckedChange = { pinLockManager.setBiometricEnabled(it) }
-                        )
-                    }
-
-                    Text("Auto-lock after backgrounding", style = MaterialTheme.typography.labelLarge)
-                    AutoLockTimeout.entries.forEach { timeout ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { pinLockManager.setAutoLockTimeout(timeout) },
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = securityState.autoLockTimeout == timeout,
-                                onClick = { pinLockManager.setAutoLockTimeout(timeout) }
-                            )
-                            Text(timeout.label, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-
+                Text("Doxiva", style = MaterialTheme.typography.bodyLarge)
                 Text(
-                    text = "Privacy: Documents are stored locally by default. Camera permission is used only for scanning, and Internet access is used only when you connect Google Drive.",
+                    "v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
-
-        Spacer(modifier = Modifier.height(DoxivaSpacing.lg))
-
-        Text(
-            text = "About",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Column(modifier = Modifier.padding(DoxivaSpacing.md)) {
-                Text(
-                    text = "Doxiva v${BuildConfig.VERSION_NAME}",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    text = "Storage: Local device (Default)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
+        Spacer(modifier = Modifier.height(DoxivaSpacing.md))
     }
 
     if (conflicts.isNotEmpty()) {
@@ -630,6 +726,45 @@ fun SettingsScreen(
         )
     }
 
+    if (showHelpGuideDialog) {
+        HelpGuideDialog(onDismiss = { showHelpGuideDialog = false })
+    }
+
+    if (showDriveGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { showDriveGuideDialog = false },
+            title = { Text("Google Drive Sync Setup") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Normal users only need to tap Connect Google Drive → Allow once the app developer/publisher completes this one-time setup:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text("1. Open console.cloud.google.com and create or select a project.", style = MaterialTheme.typography.bodySmall)
+                    Text("2. Go to APIs & Services → Library and enable Google Drive API.", style = MaterialTheme.typography.bodySmall)
+                    Text("3. Go to APIs & Services → OAuth consent screen:\n   • Choose External\n   • Add scope: .../auth/drive.file\n   • Add your Gmail under Test users (while in Testing mode).", style = MaterialTheme.typography.bodySmall)
+                    Text("4. Go to Credentials → Create Credentials → OAuth client ID → Android:\n   • Package name: com.doxiva.app\n   • Add your APK signing keystore SHA-1 fingerprint.", style = MaterialTheme.typography.bodySmall)
+                    Text("5. Save, wait 2–5 minutes, then return here and tap Connect Google Drive → Allow.", style = MaterialTheme.typography.bodySmall)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "No setup option: use Backup & Restore → Choose Folder or Export Backup below to save your documents to any folder or cloud app immediately.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDriveGuideDialog = false }) {
+                    Text("Got it")
+                }
+            }
+        )
+    }
+
     if (showLogsDialog) {
         AlertDialog(
             onDismissRequest = { showLogsDialog = false },
@@ -647,6 +782,17 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showLogsDialog = false }) { Text("Close") }
+            },
+            dismissButton = {
+                if (syncLogs.isNotEmpty()) {
+                    TextButton(onClick = {
+                        scope.launch {
+                            syncService.clearLogs()
+                        }
+                    }) {
+                        Text("Clear Logs", color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
         )
     }
@@ -698,5 +844,26 @@ fun SettingsScreen(
                 TextButton(onClick = { showSetPinDialog = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun SettingsSection(
+    title: String,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(content = content)
+        }
     }
 }

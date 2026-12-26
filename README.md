@@ -31,8 +31,11 @@ Doxiva is a modern, local-first Android document scanning and management applica
 - **PDF Studio**:
   - Full-screen preview with floating page pager, filename derived automatically from the saved document name, and a streamlined **Sign | Note | Split | Lock** toolbar.
   - Drawn signature pad with live drag/resize placement on the page, text annotations, page splitting, password protection, page rotate/delete, merge PDFs, PDF-to-JPG export, and local/SAF saving.
-- **Optional Google Drive & Backup**:
-  - Minimal-scope (`drive.file`) OAuth with Android Keystore AES-GCM token storage, manual `Sync Now` with conflict detection/resolution, sync logs, optional background sync (disabled by default), and portable `.zip` backup/restore.
+- **Backup, Cloud Sync & Help**:
+  - Redesigned **Settings** with grouped cards: compact `System | Light | Dark` theme selector, unified **Backup & Restore**, combined **Security & Privacy**, and a searchable, expandable **Help & Feature Guide** explaining every feature in-app.
+  - **Device Backup (`.zip`)**: export/restore portable `.zip` backups anytime.
+  - **Backup Folder (SAF, zero setup)**: pick a dedicated subfolder (e.g. `Doxiva Backups`) once and tap **Back Up Now** to write timestamped `.zip` backups without Google login.
+  - **Cloud Backup (Google Drive OAuth, free)**: toggleable direct sync using the minimal `drive.file` scope with Keystore AES-GCM token storage, manual `Sync Now` with conflict resolution, **Recent Sync Logs** with **Clear Logs**, optional background sync, and an in-app OAuth setup guide. Works even if the Google Drive app is not installed.
 - **Security & Privacy**:
   - PBKDF2-HMAC-SHA256 PIN lock, `BiometricPrompt` unlock, configurable auto-lock timeout, Keystore AES-GCM encrypted storage wrapper, and `allowBackup="false"`.
 
@@ -77,6 +80,27 @@ Doxiva is a modern, local-first Android document scanning and management applica
 ./scripts/emulator.sh --install
 ./scripts/emulator.sh --install --build
 ```
+
+## Google Drive Sync Setup (Developer One-Time Setup)
+
+Normal users **do not** perform these steps—they only tap **Connect Google Drive → Allow** inside **Settings**. As the developer/publisher, register the app once in Google Cloud Console:
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or select a project.
+2. Go to **APIs & Services → Library** and enable **Google Drive API**.
+3. Go to **APIs & Services → OAuth consent screen**:
+   - Select **External**, enter app name (`Doxiva`) and support email.
+   - Add the minimal scope: `https://www.googleapis.com/auth/drive.file`.
+   - While in *Testing* mode, add test Google accounts under **Test users**.
+4. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID → Android**:
+   - **Package name**: `com.doxiva.app`
+   - **SHA-1 certificate fingerprint**: get your local debug SHA-1 with:
+     ```bash
+     keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep SHA1
+     ```
+   - For release builds, also add your release keystore SHA-1 (and Play App Signing SHA-1 if distributed on Google Play).
+5. Save, wait 2–5 minutes, and tap **Connect Google Drive** in Doxiva **Settings**.
+
+*(If Google Cloud OAuth is not configured yet, users can still use **Settings → Backup & Restore → Choose Folder / Export Backup** with zero setup.)*
 
 ## Release Signing
 

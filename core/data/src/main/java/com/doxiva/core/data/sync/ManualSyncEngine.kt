@@ -67,6 +67,15 @@ class ManualSyncEngine(
             }
         }
 
+    override suspend fun clearLogs(): AppResult<Unit> = withContext(dispatchers.io) {
+        runCatching {
+            syncLogDao.clear()
+        }.fold(
+            onSuccess = { AppResult.Success(Unit) },
+            onFailure = { AppResult.Error(AppError.Database("Failed to clear sync logs", it)) }
+        )
+    }
+
     override suspend fun syncPending(): AppResult<Int> =
         when (val res = syncNow()) {
             is AppResult.Success -> AppResult.Success(res.data.uploadedCount + res.data.downloadedCount)

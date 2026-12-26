@@ -98,6 +98,7 @@ interface PdfService {
 interface SyncService {
     val isAvailable: Boolean
     fun observeLogs(limit: Int = 50): Flow<List<SyncLogEntry>>
+    suspend fun clearLogs(): AppResult<Unit>
     suspend fun syncNow(): AppResult<SyncSummary>
     suspend fun getConflicts(): AppResult<List<SyncConflict>>
     suspend fun resolveConflict(documentId: String, choice: ConflictResolutionChoice): AppResult<Unit>

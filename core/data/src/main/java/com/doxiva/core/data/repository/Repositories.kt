@@ -89,6 +89,7 @@ interface UserPreferencesRepository {
     val groupingMode: Flow<DocumentGroupingMode>
     val watermarkOnShareEnabled: Flow<Boolean>
     val watermarkText: Flow<String>
+    val backupFolderUri: Flow<String?>
     suspend fun setOnboardingCompleted(completed: Boolean)
     suspend fun setThemeMode(mode: ThemeMode)
     suspend fun setAutoSyncEnabled(enabled: Boolean)
@@ -96,4 +97,5 @@ interface UserPreferencesRepository {
     suspend fun setGroupingMode(mode: DocumentGroupingMode)
     suspend fun setWatermarkOnShareEnabled(enabled: Boolean)
     suspend fun setWatermarkText(text: String)
+    suspend fun setBackupFolderUri(uri: String?)
 }

@@ -61,16 +61,17 @@ Doxiva is a modern, local-first Android document scanning and management applica
 ./gradlew :app:lintDebug
 
 # Build APK(s) into dist/ (debug, release, or all)
-./build-apk.sh debug
-./build-apk.sh release
-./build-apk.sh all
+./scripts/package-apk.sh debug
+./scripts/package-apk.sh release
+./scripts/package-apk.sh all
 # Outputs:
 #   dist/Doxiva-v0.1.0-debug.apk
 #   dist/Doxiva-v0.1.0-release.apk
 
-# Install and launch debug APK
-./gradlew :app:installDebug
-adb shell am start -n com.doxiva.app/.MainActivity
+# Start emulator (and optionally install/launch or rebuild first)
+./scripts/emulator.sh
+./scripts/emulator.sh --install
+./scripts/emulator.sh --install --build
 ```
 
 ## Release Signing

@@ -2,7 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$PROJECT_DIR"
 
 BUILD_TYPE="debug"
 RUN_TESTS=false
@@ -16,7 +17,7 @@ for arg in "$@"; do
             RUN_TESTS=true
             ;;
         -h|--help)
-            echo "Usage: ./build-apk.sh [debug|release|all] [--test]"
+            echo "Usage: ./scripts/package-apk.sh [debug|release|all] [--test]"
             echo "  debug    Build debug APK (default)"
             echo "  release  Build R8-minified release APK"
             echo "  all      Build both debug and release APKs"
@@ -25,7 +26,7 @@ for arg in "$@"; do
             ;;
         *)
             echo "Unknown argument: $arg" >&2
-            echo "Run './build-apk.sh --help' for usage." >&2
+            echo "Run './scripts/package-apk.sh --help' for usage." >&2
             exit 1
             ;;
     esac
@@ -51,20 +52,20 @@ esac
 echo "Running Gradle tasks: ${TASKS[*]}"
 ./gradlew "${TASKS[@]}"
 
-DIST_DIR="$SCRIPT_DIR/dist"
+DIST_DIR="$PROJECT_DIR/dist"
 mkdir -p "$DIST_DIR"
 
 echo ""
 echo "Build complete. Generated APK(s) in $DIST_DIR:"
 if [[ "$BUILD_TYPE" == "debug" || "$BUILD_TYPE" == "all" ]]; then
-    for apk in "$SCRIPT_DIR/app/build/outputs/apk/debug/"*.apk; do
+    for apk in "$PROJECT_DIR/app/build/outputs/apk/debug/"*.apk; do
         [[ -e "$apk" ]] || continue
         cp -f "$apk" "$DIST_DIR/"
         echo "  Debug:   $DIST_DIR/$(basename "$apk")"
     done
 fi
 if [[ "$BUILD_TYPE" == "release" || "$BUILD_TYPE" == "all" ]]; then
-    for apk in "$SCRIPT_DIR/app/build/outputs/apk/release/"*.apk; do
+    for apk in "$PROJECT_DIR/app/build/outputs/apk/release/"*.apk; do
         [[ -e "$apk" ]] || continue
         cp -f "$apk" "$DIST_DIR/"
         echo "  Release: $DIST_DIR/$(basename "$apk")"

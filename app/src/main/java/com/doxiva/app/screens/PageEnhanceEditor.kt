@@ -3,6 +3,7 @@ package com.doxiva.app.screens
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -111,6 +112,8 @@ fun PageEnhanceEditor(
     var compareOriginal by remember { mutableStateOf(false) }
     var showAdjustments by remember { mutableStateOf(false) }
     var isProcessingPreview by remember { mutableStateOf(false) }
+
+    BackHandler { onDismiss() }
 
     // Apply late auto-detected crop quad only if the user hasn't dragged corners yet.
     LaunchedEffect(page.processingSettings.cropQuad) {
@@ -335,6 +338,9 @@ fun PageEnhanceEditor(
                         originalBytes = originalBytes,
                         imageProcessor = imageProcessor,
                         onClick = {
+                            // Immediately exit crop/compare view so tapping any filter gives an instant live preview.
+                            isEditingCrop = false
+                            compareOriginal = false
                             updateSettings(
                                 ImageProcessingSettings.forPreset(
                                     mode = mode,
@@ -490,12 +496,23 @@ private fun PresetThumbnailItem(
                 )
             }
         }
+        val shortLabel = when (mode) {
+            EnhancementMode.ORIGINAL -> "Original"
+            EnhancementMode.AUTO_ENHANCE -> "Auto"
+            EnhancementMode.MAGIC_COLOR -> "Magic"
+            EnhancementMode.RESTORE_LINES -> "Restore"
+            EnhancementMode.GRAYSCALE -> "Gray"
+            EnhancementMode.BLACK_AND_WHITE -> "B&W"
+            EnhancementMode.CLEAN_DOCUMENT -> "Clean"
+            EnhancementMode.PHOTO_MODE -> "Photo"
+        }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-            text = mode.label,
-            style = MaterialTheme.typography.bodyMedium,
+            text = shortLabel,
+            style = MaterialTheme.typography.labelMedium,
             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
         )
     }
 }

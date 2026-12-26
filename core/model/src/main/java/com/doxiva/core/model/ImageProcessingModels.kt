@@ -1,12 +1,13 @@
 package com.doxiva.core.model
 
 /**
- * Seven distinct document & photo enhancement presets.
+ * Eight distinct document & photo enhancement presets.
  */
 enum class EnhancementMode(val label: String) {
     ORIGINAL("Original"),
     AUTO_ENHANCE("Auto Enhance"),
     MAGIC_COLOR("Magic Color"),
+    RESTORE_LINES("Restore"),
     GRAYSCALE("Grayscale"),
     BLACK_AND_WHITE("Black & White"),
     CLEAN_DOCUMENT("Clean Document"),
@@ -138,50 +139,61 @@ data class ImageProcessingSettings(
                     mode = mode,
                     cropQuad = keepQuad,
                     rotationDegrees = rotationDegrees,
-                    contrast = 1.15f,
-                    saturation = 1.35f,
-                    sharpness = 0.30f,
-                    backgroundWhitening = 0.65f,
-                    shadows = 0.40f
+                    contrast = 1.18f,
+                    saturation = 1.24f,
+                    sharpness = 0.58f,
+                    backgroundWhitening = 0.48f,
+                    shadows = 0.68f
+                )
+                EnhancementMode.RESTORE_LINES -> ImageProcessingSettings(
+                    mode = mode,
+                    cropQuad = keepQuad,
+                    rotationDegrees = rotationDegrees,
+                    contrast = 1.05f,
+                    sharpness = 0.0f, // Handled selectively inside RESTORE_LINES so sharp lines stay untouched
+                    backgroundWhitening = 0.25f,
+                    shadows = 0.45f
                 )
                 EnhancementMode.GRAYSCALE -> ImageProcessingSettings(
                     mode = mode,
                     cropQuad = keepQuad,
                     rotationDegrees = rotationDegrees,
-                    contrast = 1.15f,
+                    contrast = 1.22f,
                     saturation = 0f,
-                    sharpness = 0.25f,
-                    shadows = 0.30f
+                    sharpness = 0.55f,
+                    backgroundWhitening = 0.55f,
+                    shadows = 0.65f
                 )
                 EnhancementMode.BLACK_AND_WHITE -> ImageProcessingSettings(
                     mode = mode,
                     cropQuad = keepQuad,
                     rotationDegrees = rotationDegrees,
-                    contrast = 1.35f,
-                    sharpness = 0.35f,
-                    backgroundWhitening = 0.80f,
-                    shadows = 0.50f,
-                    bwThreshold = 0.55f
+                    contrast = 1.40f,
+                    sharpness = 0.45f,
+                    backgroundWhitening = 0.85f,
+                    shadows = 0.70f,
+                    bwThreshold = 0.52f
                 )
                 EnhancementMode.CLEAN_DOCUMENT -> ImageProcessingSettings(
                     mode = mode,
                     cropQuad = keepQuad,
                     rotationDegrees = rotationDegrees,
-                    contrast = 1.25f,
-                    sharpness = 0.45f,
-                    noiseReduction = 0.35f,
+                    contrast = 1.18f,
+                    sharpness = 0.60f,
+                    noiseReduction = 0f,
                     backgroundWhitening = 0.90f,
-                    shadows = 0.65f
+                    shadows = 0.80f
                 )
                 EnhancementMode.PHOTO_MODE -> ImageProcessingSettings(
                     mode = mode,
                     cropQuad = keepQuad,
                     rotationDegrees = rotationDegrees,
-                    contrast = 1.05f,
-                    highlights = -0.15f,
-                    shadows = 0.20f,
-                    saturation = 1.08f,
-                    noiseReduction = 0.20f
+                    contrast = 1.08f,
+                    highlights = -0.12f,
+                    shadows = 0.28f,
+                    saturation = 1.10f,
+                    sharpness = 0.32f,
+                    noiseReduction = 0.06f
                 )
             }
 

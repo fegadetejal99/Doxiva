@@ -165,6 +165,8 @@ fun ScanScreen(
     var idCardPendingPair by remember { mutableStateOf<Pair<File, File>?>(null) }
     var idCardEditingDraft by remember { mutableStateOf<CapturedPageDraft?>(null) }
     var idCardEditingIsBack by remember { mutableStateOf(false) }
+    var isImporting by remember { mutableStateOf(false) }
+    var importProgressText by remember { mutableStateOf<String?>(null) }
     var isProcessingIdCard by remember { mutableStateOf(false) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
 
@@ -217,6 +219,8 @@ fun ScanScreen(
     ) { uris ->
         if (uris.isNotEmpty()) {
             scope.launch {
+                isImporting = true
+                importProgressText = "Preparing import…"
                 val imageDrafts = mutableListOf<CapturedPageDraft>()
                 val pdfDrafts = mutableListOf<CapturedPageDraft>()
                 val errors = mutableListOf<String>()
@@ -224,7 +228,15 @@ fun ScanScreen(
                 for (uri in uris) {
                     val mime = context.contentResolver.getType(uri)
                     if (ExportFileNaming.isPdfMimeType(mime, uri.lastPathSegment)) {
-                        when (val pdfRes = pdfPageImporter.importPdfPages(uri, sessionCacheDir)) {
+                        when (
+                            val pdfRes = pdfPageImporter.importPdfPages(
+                                pdfUri = uri,
+                                outputDir = sessionCacheDir,
+                                onProgress = { current, total ->
+                                    importProgressText = "Importing page $current of $total…"
+                                }
+                            )
+                        ) {
                             is AppResult.Success -> {
                                 if (sessionManager.state.value.title.isBlank()) {
                                     val rawName = uri.lastPathSegment
@@ -268,6 +280,8 @@ fun ScanScreen(
                 if (errors.isNotEmpty()) {
                     cameraError = errors.first()
                 }
+                isImporting = false
+                importProgressText = null
             }
         }
     }
@@ -629,6 +643,24 @@ fun ScanScreen(
                 editingPageId = null
             }
         )
+    }
+
+    if (isImporting) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = {}) {
+            Surface(shape = MaterialTheme.shapes.large, tonalElevation = 6.dp) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        text = importProgressText ?: "Importing…",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        }
     }
 
     if (isProcessingIdCard) {

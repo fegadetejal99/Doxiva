@@ -356,23 +356,29 @@ fun ScanScreen(
                             cameraError = null
                             if (isIdCardMode && retakingPageId == null) {
                                 idCardEditingIsBack = idCardFrontFile != null
+                                val guideQuad = computeIdCardGuideQuad(file)
                                 val draft = CapturedPageDraft(
                                     sourceUri = Uri.fromFile(file).toString(),
-                                    extension = "jpg"
+                                    extension = "jpg",
+                                    processingSettings = com.doxiva.core.model.ImageProcessingSettings(
+                                        cropQuad = guideQuad
+                                    )
                                 )
                                 idCardEditingDraft = draft
-                                // Run auto-detection so corners snap onto the card when possible
+                                // Refine edges inside the guide box; keep guideQuad if detection falls back or balloons outward.
                                 scope.launch {
                                     val bytesRes = imageReader.readOriginalBytes(draft.sourceUri)
                                     if (bytesRes is AppResult.Success) {
-                                        val quadRes = imageProcessor.detectDocumentQuad(bytesRes.data.bytes)
-                                        if (quadRes is AppResult.Success && !quadRes.data.isFullFrame()) {
-                                            val current = idCardEditingDraft
-                                            if (current != null && current.id == draft.id) {
-                                                idCardEditingDraft = current.copy(
-                                                    processingSettings = current.processingSettings.copy(cropQuad = quadRes.data)
-                                                )
-                                            }
+                                        val snapped = detectIdCardQuadInGuide(
+                                            bytes = bytesRes.data.bytes,
+                                            guideQuad = guideQuad,
+                                            imageProcessor = imageProcessor
+                                        )
+                                        val current = idCardEditingDraft
+                                        if (current != null && current.id == draft.id && snapped != null) {
+                                            idCardEditingDraft = current.copy(
+                                                processingSettings = current.processingSettings.copy(cropQuad = snapped)
+                                            )
                                         }
                                     }
                                 }
@@ -1705,6 +1711,91 @@ private fun IdCardLayoutPreviewDialog(
                 }
             }
         }
+    }
+}
+
+/**
+ * Computes a normalized [DocumentQuad] matching the centered ISO/IEC 7810 ID-1 (1.586:1)
+ * white guide box shown on the ID Card camera overlay, with a slight safety margin so
+ * imperfectly aligned cards are never clipped. Full original pixels remain available for adjustment.
+ */
+private fun computeIdCardGuideQuad(file: File): DocumentQuad {
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, opts)
+    val rawW = opts.outWidth.coerceAtLeast(1)
+    val rawH = opts.outHeight.coerceAtLeast(1)
+    val w = rawW.toFloat()
+    val h = rawH.toFloat()
+
+    // Camera overlay displays a centered card guide filling ~86% of the width (+ tiny safety margin).
+    val boxW = 0.90f
+    val boxH = if (h >= w) {
+        (boxW * (w / h) / 1.586f).coerceIn(0.28f, 0.72f)
+    } else {
+        // Landscape capture: card is still centered with standard padding
+        0.78f
+    }
+    val left = ((1f - boxW) * 0.5f).coerceIn(0.02f, 0.25f)
+    val right = (1f - left).coerceIn(0.75f, 0.98f)
+    val top = ((1f - boxH) * 0.5f).coerceIn(0.04f, 0.36f)
+    val bottom = (1f - top).coerceIn(0.64f, 0.96f)
+
+    return DocumentQuad(
+        topLeft = NormalizedPoint(left, top),
+        topRight = NormalizedPoint(right, top),
+        bottomRight = NormalizedPoint(right, bottom),
+        bottomLeft = NormalizedPoint(left, bottom)
+    )
+}
+
+/**
+ * Runs [imageProcessor.detectDocumentQuad] cropped strictly inside [guideQuad] so background
+ * clutter outside the white card box cannot pull the corners outward, then maps the detected
+ * quad back to full-image normalized coordinates. Returns null to keep [guideQuad] if unsure.
+ */
+private suspend fun detectIdCardQuadInGuide(
+    bytes: ByteArray,
+    guideQuad: DocumentQuad,
+    imageProcessor: DocumentImageProcessor
+): DocumentQuad? = withContext(Dispatchers.Default) {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth < 32 || bounds.outHeight < 32) return@withContext null
+
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 800) sample *= 2
+    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        ?: return@withContext null
+
+    try {
+        val x0 = (guideQuad.topLeft.x * decoded.width).toInt().coerceIn(0, decoded.width - 1)
+        val y0 = (guideQuad.topLeft.y * decoded.height).toInt().coerceIn(0, decoded.height - 1)
+        val x1 = (guideQuad.bottomRight.x * decoded.width).toInt().coerceIn(x0 + 16, decoded.width)
+        val y1 = (guideQuad.bottomRight.y * decoded.height).toInt().coerceIn(y0 + 16, decoded.height)
+        val cropW = (x1 - x0).coerceAtLeast(16)
+        val cropH = (y1 - y0).coerceAtLeast(16)
+        val sub = Bitmap.createBitmap(decoded, x0, y0, cropW, cropH)
+        val out = java.io.ByteArrayOutputStream()
+        sub.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        sub.recycle()
+
+        val res = imageProcessor.detectDocumentQuad(out.toByteArray())
+        val inner = (res as? AppResult.Success)?.data ?: return@withContext null
+        if (inner.isFullFrame()) return@withContext null
+
+        val gx = guideQuad.topLeft.x
+        val gy = guideQuad.topLeft.y
+        val gw = guideQuad.bottomRight.x - gx
+        val gh = guideQuad.bottomRight.y - gy
+
+        DocumentQuad(
+            topLeft = NormalizedPoint((gx + inner.topLeft.x * gw).coerceIn(0f, 1f), (gy + inner.topLeft.y * gh).coerceIn(0f, 1f)),
+            topRight = NormalizedPoint((gx + inner.topRight.x * gw).coerceIn(0f, 1f), (gy + inner.topRight.y * gh).coerceIn(0f, 1f)),
+            bottomRight = NormalizedPoint((gx + inner.bottomRight.x * gw).coerceIn(0f, 1f), (gy + inner.bottomRight.y * gh).coerceIn(0f, 1f)),
+            bottomLeft = NormalizedPoint((gx + inner.bottomLeft.x * gw).coerceIn(0f, 1f), (gy + inner.bottomLeft.y * gh).coerceIn(0f, 1f))
+        )
+    } finally {
+        decoded.recycle()
     }
 }
 

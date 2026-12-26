@@ -15,7 +15,8 @@ Doxiva is a modern, local-first Android document scanning and management applica
   - 8 flatbed-calibrated enhancement modes (`Original`, `Auto`, `Magic`, `Restore`, `Gray`, `B&W`, `Clean`, `Photo`) — including **Auto** (color-preserving shadow removal), **Clean** (plain-white flatbed scan), **Black & White** (shadow-flattened office copier), and **Restore** (selectively darkens & sharpens faint/faded lines without over-sharpening already-sharp ink) — plus 11 fine-tune adjustment sliders, instant live filter previews, and before/after comparison.
   - Non-destructive original preservation with a **Crop** button inside saved documents to re-crop, rotate, or re-enhance any page at any time.
 - **ID Card Dual-Side Scan**:
-  - Guided Front → Back capture with per-side crop/enhance and a post-scan **ID Card Layout** dialog supporting **Top / Bottom** (portrait A4), **Side by Side** (landscape A4), **2 Pages**, **Swap** (preserving each card's rotation), and **tap-on-card 90° rotation**.
+  - Guided Front → Back capture with guide-box-locked initial cropping (with a small safety margin outside the ISO ID-1 frame) and edge snapping scoped strictly *inside* the box so background clutter can't pull corners out — while keeping the full original photo underneath for non-destructive adjustment.
+  - Per-side crop/enhance and a post-scan **ID Card Layout** dialog supporting **Top / Bottom** (portrait A4), **Side by Side** (landscape A4), **2 Pages**, **Swap** (preserving each card's rotation), and **tap-on-card 90° rotation**.
 - **Organization & Inline Search**:
   - **Doxiva** home screen with nested **Folders** directly inside `Docs`, edge-to-edge A4-style thumbnails, Grid/List toggle, Trash/recovery + Empty Trash, Favorites, and SHA-256 duplicate detection.
   - Redesigned **Move to Folder** bottom sheet with nested hierarchy, **Remove from folder** (when inside a folder), and **Create New Folder** (*Create & Move*) directly inside the sheet.

@@ -53,27 +53,21 @@ import com.doxiva.app.AppContainer
 import com.doxiva.app.screens.DocumentDetailScreen
 import com.doxiva.app.screens.DocumentsScreen
 import com.doxiva.app.screens.FoldersScreen
-import com.doxiva.app.screens.HomeScreen
 import com.doxiva.app.screens.OnboardingScreen
 import com.doxiva.app.screens.PdfToolsScreen
 import com.doxiva.app.screens.ScanScreen
-import com.doxiva.app.screens.SearchScreen
 import com.doxiva.app.screens.SettingsScreen
 import com.doxiva.app.screens.SplashScreen
 
 object DoxivaRoute {
     const val SPLASH = "splash"
     const val ONBOARDING = "onboarding"
-    const val HOME = "home"
     const val DOCUMENTS = "documents"
     const val FOLDERS = "folders"
     const val SETTINGS = "settings"
     const val SCAN = "scan?folderId={folderId}&appendDocId={appendDocId}"
     const val PDF_TOOLS = "pdf_tools?docId={docId}"
     const val DOCUMENT_DETAIL = "document_detail/{docId}"
-    const val GROUPS = "groups"
-    const val GROUP_DETAIL = "group_detail/{groupId}"
-    const val SEARCH = "search"
 
     fun scan(folderId: String? = null, appendDocId: String? = null): String {
         val params = buildList {
@@ -293,26 +287,6 @@ fun DoxivaAppShell(
                     }
                 )
             }
-            composable(DoxivaRoute.HOME) {
-                HomeScreen(
-                    documentRepository = container.documentRepository,
-                    folderRepository = container.folderRepository,
-                    groupRepository = container.documentGroupRepository,
-                    onStartScan = { navController.navigate(DoxivaRoute.SCAN) },
-                    onOpenDocuments = { navigateTopLevel(DoxivaRoute.DOCUMENTS) },
-                    onOpenFolders = { navigateTopLevel(DoxivaRoute.FOLDERS) },
-                    onOpenGroups = { navigateTopLevel(DoxivaRoute.DOCUMENTS) },
-                    onOpenSearch = { navController.navigate(DoxivaRoute.SEARCH) },
-                    onOpenPdfTools = { navController.navigate(DoxivaRoute.pdfTools(null)) },
-                    onOpenDocumentDetail = { docId -> navController.navigate(DoxivaRoute.documentDetail(docId)) }
-                )
-            }
-            composable(DoxivaRoute.SEARCH) {
-                SearchScreen(
-                    searchRepository = container.searchRepository,
-                    onOpenDocument = { docId -> navController.navigate(DoxivaRoute.documentDetail(docId)) }
-                )
-            }
             composable(
                 route = DoxivaRoute.SCAN,
                 arguments = listOf(
@@ -433,6 +407,7 @@ fun DoxivaAppShell(
                     metadataRepository = container.documentMetadataRepository,
                     reminderService = container.reminderService,
                     exportService = container.documentExportService,
+                    preferencesRepository = container.userPreferencesRepository,
                     storageAdapter = container.storageAdapter,
                     managementCoordinator = container.documentManagementCoordinator,
                     storageCoordinator = container.documentStorageCoordinator,

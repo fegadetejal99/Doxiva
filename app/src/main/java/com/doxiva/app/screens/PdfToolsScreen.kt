@@ -156,6 +156,7 @@ fun PdfToolsScreen(
     var showSignatureDialog by remember { mutableStateOf(false) }
     var showPasswordDialog by remember { mutableStateOf(false) }
     var showToolsMenu by remember { mutableStateOf(false) }
+    var showShareMenu by remember { mutableStateOf(false) }
     var showPageOptions by remember { mutableStateOf(false) }
 
     // Interactive signature placement state (screen coordinates normalized 0..1)
@@ -339,12 +340,36 @@ fun PdfToolsScreen(
                     }
                     IconButton(
                         enabled = currentPdfBytes != null && !isWorking,
-                        onClick = {
-                            val bytes = currentPdfBytes ?: return@IconButton
-                            sharePdfViaIntent(context, bytes, outputFileName)
-                        }
+                        onClick = { showShareMenu = true }
                     ) {
-                        Icon(Icons.Outlined.Share, contentDescription = "Share PDF")
+                        Icon(Icons.Outlined.Share, contentDescription = "Share or save PDF")
+                        DropdownMenu(
+                            expanded = showShareMenu,
+                            onDismissRequest = { showShareMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Share PDF") },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Share, contentDescription = null)
+                                },
+                                onClick = {
+                                    showShareMenu = false
+                                    val bytes = currentPdfBytes ?: return@DropdownMenuItem
+                                    sharePdfViaIntent(context, bytes, outputFileName)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Save to Device…") },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Save, contentDescription = null)
+                                },
+                                onClick = {
+                                    showShareMenu = false
+                                    val safeName = outputFileName.trim().ifEmpty { "document.pdf" }
+                                    exportSafLauncher.launch(safeName)
+                                }
+                            )
+                        }
                     }
                     IconButton(onClick = { showToolsMenu = true }) {
                         Icon(Icons.Outlined.MoreVert, contentDescription = "More tools")
@@ -871,50 +896,6 @@ fun PdfToolsScreen(
                         onClick = { if (currentPdfBytes != null && !isWorking) showPasswordDialog = true },
                         modifier = Modifier.weight(1f)
                     )
-                }
-            }
-
-            // Bottom Save & Export buttons (filename always derived from saved document name)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    enabled = currentPdfBytes != null && !isWorking,
-                    shape = RoundedCornerShape(12.dp),
-                    onClick = {
-                        val bytes = currentPdfBytes ?: return@OutlinedButton
-                        val docKey = documentId ?: "exports"
-                        val safeName = outputFileName.trim().ifEmpty { "document.pdf" }
-                        scope.launch {
-                            val ref = DocumentStorageLayout.documentPdfRef(docKey, safeName)
-                            val saved = ByteArrayInputStream(bytes).use {
-                                storageAdapter.save(ref, it, overwrite = true)
-                            }
-                            if (saved is AppResult.Success) {
-                                statusMessage = "Saved PDF"
-                            } else if (saved is AppResult.Error) {
-                                errorMessage = saved.error.message
-                            }
-                        }
-                    },
-                    modifier = Modifier.weight(1f).height(48.dp)
-                ) {
-                    Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save PDF", maxLines = 1, softWrap = false)
-                }
-
-                Button(
-                    enabled = currentPdfBytes != null && !isWorking,
-                    shape = RoundedCornerShape(12.dp),
-                    onClick = {
-                        val safeName = outputFileName.trim().ifEmpty { "document.pdf" }
-                        exportSafLauncher.launch(safeName)
-                    },
-                    modifier = Modifier.weight(1f).height(48.dp)
-                ) {
-                    Text("Export As…", maxLines = 1, softWrap = false)
                 }
             }
         }

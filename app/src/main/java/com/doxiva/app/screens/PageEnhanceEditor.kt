@@ -160,13 +160,42 @@ fun PageEnhanceEditor(
         value = withContext(Dispatchers.Default) {
             val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
             val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-            if (decoded != null && normRotation != 0) {
-                val m = Matrix().apply { postRotate(normRotation.toFloat()) }
-                val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
-                if (rotated !== decoded) decoded.recycle()
-                rotated
+            if (decoded != null) {
+                val exifOrientation = runCatching {
+                    androidx.exifinterface.media.ExifInterface(java.io.ByteArrayInputStream(bytes))
+                        .getAttributeInt(
+                            androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+                            androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL
+                        )
+                }.getOrDefault(androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL)
+                val m = Matrix()
+                when (exifOrientation) {
+                    androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+                    androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+                    androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+                    androidx.exifinterface.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+                    androidx.exifinterface.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+                    androidx.exifinterface.media.ExifInterface.ORIENTATION_TRANSPOSE -> {
+                        m.postRotate(90f)
+                        m.postScale(-1f, 1f)
+                    }
+                    androidx.exifinterface.media.ExifInterface.ORIENTATION_TRANSVERSE -> {
+                        m.postRotate(270f)
+                        m.postScale(-1f, 1f)
+                    }
+                }
+                if (normRotation != 0) {
+                    m.postRotate(normRotation.toFloat())
+                }
+                if (!m.isIdentity) {
+                    val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+                    if (rotated !== decoded) decoded.recycle()
+                    rotated
+                } else {
+                    decoded
+                }
             } else {
-                decoded
+                null
             }
         }
     }

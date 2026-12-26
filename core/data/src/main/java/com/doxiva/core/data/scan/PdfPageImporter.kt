@@ -19,67 +19,120 @@ import java.util.UUID
  * Renders pages from an imported PDF URI into bounded local JPEG files inside [outputDir].
  */
 interface PdfPageImporter {
-    suspend fun importPdfPages(pdfUri: Uri, outputDir: File): AppResult<List<File>>
+    suspend fun importPdfPages(
+        pdfUri: Uri,
+        outputDir: File,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): AppResult<List<File>>
 }
 
 class AndroidPdfPageImporter(
     private val context: Context,
     private val dispatchers: DispatcherProvider = DefaultDispatcherProvider(),
-    private val maxDimensionPx: Int = 2048
+    private val maxDimensionPx: Int = 1600
 ) : PdfPageImporter {
 
-    override suspend fun importPdfPages(pdfUri: Uri, outputDir: File): AppResult<List<File>> =
+    override suspend fun importPdfPages(
+        pdfUri: Uri,
+        outputDir: File,
+        onProgress: (current: Int, total: Int) -> Unit
+    ): AppResult<List<File>> =
         withContext(dispatchers.io) {
             outputDir.mkdirs()
-            val tempPdf = File.createTempFile("doxiva_import_", ".pdf", outputDir)
+            var tempPdf: File? = null
             try {
-                val inputStream = context.contentResolver.openInputStream(pdfUri)
-                    ?: return@withContext AppResult.Error(AppError.NotFound("Unable to open selected PDF"))
-                val bytesCopied = inputStream.use { input ->
-                    FileOutputStream(tempPdf).use { out -> input.copyTo(out) }
-                }
-                if (bytesCopied <= 0L || tempPdf.length() <= 0L) {
-                    return@withContext AppResult.Error(AppError.Validation("Selected PDF is empty"))
+                // Fast path: open a seekable ParcelFileDescriptor directly without copying the whole PDF.
+                val directPfd = runCatching {
+                    context.contentResolver.openFileDescriptor(pdfUri, "r")
+                }.getOrNull()
+
+                val pfd: ParcelFileDescriptor = if (directPfd != null) {
+                    directPfd
+                } else {
+                    val copied = File.createTempFile("doxiva_import_", ".pdf", outputDir)
+                    tempPdf = copied
+                    val inputStream = context.contentResolver.openInputStream(pdfUri)
+                        ?: return@withContext AppResult.Error(AppError.NotFound("Unable to open selected PDF"))
+                    val bytesCopied = inputStream.use { input ->
+                        FileOutputStream(copied).use { out -> input.copyTo(out) }
+                    }
+                    if (bytesCopied <= 0L || copied.length() <= 0L) {
+                        return@withContext AppResult.Error(AppError.Validation("Selected PDF is empty"))
+                    }
+                    ParcelFileDescriptor.open(copied, ParcelFileDescriptor.MODE_READ_ONLY)
                 }
 
-                ParcelFileDescriptor.open(tempPdf, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                    PdfRenderer(pfd).use { renderer ->
-                        if (renderer.pageCount <= 0) {
-                            return@withContext AppResult.Error(AppError.Validation("PDF contains no pages"))
-                        }
-                        val outputFiles = mutableListOf<File>()
-                        for (index in 0 until renderer.pageCount) {
-                            renderer.openPage(index).use { page ->
-                                val (targetW, targetH) = computeBoundedDimensions(
-                                    page.width,
-                                    page.height,
-                                    maxDimensionPx
-                                )
-                                val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                                try {
-                                    bitmap.eraseColor(Color.WHITE)
-                                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                    val pageFile = File(outputDir, "pdf_${UUID.randomUUID()}_p$index.jpg")
-                                    FileOutputStream(pageFile).use { out ->
-                                        bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
-                                    }
-                                    outputFiles.add(pageFile)
-                                } finally {
-                                    bitmap.recycle()
-                                }
-                            }
-                        }
-                        AppResult.Success(outputFiles)
+                // If direct PFD fails to open in PdfRenderer (e.g. non-seekable pipe), fall back to temp copy.
+                val rendererResult = runCatching {
+                    pfd.use { fd ->
+                        renderPagesFromPfd(fd, outputDir, maxDimensionPx, onProgress)
                     }
+                }
+                if (rendererResult.isSuccess) {
+                    rendererResult.getOrThrow()
+                } else if (tempPdf == null) {
+                    val copied = File.createTempFile("doxiva_import_", ".pdf", outputDir)
+                    tempPdf = copied
+                    val inputStream = context.contentResolver.openInputStream(pdfUri)
+                        ?: return@withContext AppResult.Error(AppError.NotFound("Unable to open selected PDF"))
+                    val bytesCopied = inputStream.use { input ->
+                        FileOutputStream(copied).use { out -> input.copyTo(out) }
+                    }
+                    if (bytesCopied <= 0L || copied.length() <= 0L) {
+                        return@withContext AppResult.Error(AppError.Validation("Selected PDF is empty"))
+                    }
+                    ParcelFileDescriptor.open(copied, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                        renderPagesFromPfd(fd, outputDir, maxDimensionPx, onProgress)
+                    }
+                } else {
+                    throw rendererResult.exceptionOrNull()!!
                 }
             } catch (_: SecurityException) {
                 AppResult.Error(AppError.Validation("Password-protected PDFs cannot be imported directly"))
             } catch (t: Throwable) {
                 AppResult.Error(AppError.Storage("Unable to read PDF (file may be corrupted)", t))
             } finally {
-                tempPdf.delete()
+                tempPdf?.delete()
             }
         }
+
+    private fun renderPagesFromPfd(
+        pfd: ParcelFileDescriptor,
+        outputDir: File,
+        maxDimPx: Int,
+        onProgress: (current: Int, total: Int) -> Unit
+    ): AppResult<List<File>> {
+        PdfRenderer(pfd).use { renderer ->
+            val total = renderer.pageCount
+            if (total <= 0) {
+                return AppResult.Error(AppError.Validation("PDF contains no pages"))
+            }
+            val outputFiles = ArrayList<File>(total)
+            for (index in 0 until total) {
+                onProgress(index + 1, total)
+                renderer.openPage(index).use { page ->
+                    val (targetW, targetH) = computeBoundedDimensions(
+                        page.width,
+                        page.height,
+                        maxDimPx
+                    )
+                    val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                    try {
+                        bitmap.eraseColor(Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        val pageFile = File(outputDir, "pdf_${UUID.randomUUID()}_p$index.jpg")
+                        FileOutputStream(pageFile).use { out ->
+                            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                        }
+                        outputFiles.add(pageFile)
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+            }
+            return AppResult.Success(outputFiles)
+        }
+    }
 }
 
 internal fun computeBoundedDimensions(width: Int, height: Int, maxDimPx: Int): Pair<Int, Int> {

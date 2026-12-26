@@ -49,6 +49,12 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -476,30 +482,138 @@ fun DocumentDetailScreen(
                 )
             }
         } else if (isGridPages) {
+            val gridState = rememberLazyGridState()
+            val haptic = LocalHapticFeedback.current
+            var draggingPageId by remember { mutableStateOf<String?>(null) }
+            var draggingOffset by remember { mutableStateOf(Offset.Zero) }
+            var localPages by remember { mutableStateOf(pages) }
+            LaunchedEffect(pages, draggingPageId) {
+                if (draggingPageId == null) {
+                    localPages = pages
+                }
+            }
+
+            fun persistPageOrder(newOrder: List<DocumentPage>) {
+                val doc = currentDoc
+                val orderChanged = newOrder.map { it.id } != pages.map { it.id }
+                if (orderChanged) {
+                    scope.launch {
+                        val renumbered = newOrder.mapIndexed { i, p -> p.copy(pageOrder = i + 1) }
+                        pageRepository.savePages(doc.id, renumbered)
+                        val updatedDoc = doc.copy(updatedAt = System.currentTimeMillis())
+                        documentRepository.save(updatedDoc)
+                        document = updatedDoc
+                    }
+                }
+            }
+
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Fixed(2),
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .padding(DoxivaSpacing.sm),
+                    .padding(DoxivaSpacing.sm)
+                    .pointerInput(pages.size) {
+                        if (pages.size <= 1) return@pointerInput
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { startOffset ->
+                                val hit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                    item.key != "add_page_tile" &&
+                                        startOffset.x >= item.offset.x &&
+                                        startOffset.x <= item.offset.x + item.size.width &&
+                                        startOffset.y >= item.offset.y &&
+                                        startOffset.y <= item.offset.y + item.size.height
+                                }
+                                val id = hit?.key as? String
+                                if (id != null) {
+                                    draggingPageId = id
+                                    draggingOffset = Offset.Zero
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                            },
+                            onDragEnd = {
+                                val finalOrder = localPages
+                                draggingPageId = null
+                                draggingOffset = Offset.Zero
+                                persistPageOrder(finalOrder)
+                            },
+                            onDragCancel = {
+                                draggingPageId = null
+                                draggingOffset = Offset.Zero
+                                localPages = pages
+                            },
+                            onDrag = { change, dragAmount ->
+                                val activeId = draggingPageId ?: return@detectDragGesturesAfterLongPress
+                                change.consume()
+                                draggingOffset += dragAmount
+
+                                val draggedInfo = gridState.layoutInfo.visibleItemsInfo
+                                    .firstOrNull { it.key == activeId } ?: return@detectDragGesturesAfterLongPress
+                                val dragCenterX = draggedInfo.offset.x + draggingOffset.x + draggedInfo.size.width / 2f
+                                val dragCenterY = draggedInfo.offset.y + draggingOffset.y + draggedInfo.size.height / 2f
+
+                                val targetInfo = gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                    item.key != "add_page_tile" &&
+                                        item.key != activeId &&
+                                        dragCenterX >= item.offset.x &&
+                                        dragCenterX <= item.offset.x + item.size.width &&
+                                        dragCenterY >= item.offset.y &&
+                                        dragCenterY <= item.offset.y + item.size.height
+                                } ?: return@detectDragGesturesAfterLongPress
+
+                                val targetId = targetInfo.key as? String ?: return@detectDragGesturesAfterLongPress
+                                val fromIdx = localPages.indexOfFirst { it.id == activeId }
+                                val toIdx = localPages.indexOfFirst { it.id == targetId }
+                                if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+                                    val mutable = localPages.toMutableList()
+                                    val moved = mutable.removeAt(fromIdx)
+                                    mutable.add(toIdx, moved)
+                                    localPages = mutable
+                                    // Keep the dragged card glued under the user's finger across the slot swap
+                                    draggingOffset += Offset(
+                                        x = (draggedInfo.offset.x - targetInfo.offset.x).toFloat(),
+                                        y = (draggedInfo.offset.y - targetInfo.offset.y).toFloat()
+                                    )
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                        )
+                    },
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                gridItemsIndexed(pages, key = { _, p -> p.id }) { idx, page ->
+                gridItemsIndexed(localPages, key = { _, p -> p.id }) { idx, page ->
+                    val isDragging = draggingPageId == page.id
                     SquarePageGridItem(
                         page = page,
                         pageNumber = idx + 1,
                         canMoveLeft = idx > 0,
-                        canMoveRight = idx < pages.lastIndex,
-                        canDelete = pages.size > 1,
+                        canMoveRight = idx < localPages.lastIndex,
+                        canDelete = localPages.size > 1,
                         previewVersion = previewVersion,
                         storageAdapter = storageAdapter,
+                        isDragging = isDragging,
+                        modifier = Modifier
+                            .zIndex(if (isDragging) 2f else 0f)
+                            .then(if (!isDragging) Modifier.animateItem() else Modifier)
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationX = draggingOffset.x
+                                    translationY = draggingOffset.y
+                                    scaleX = 1.05f
+                                    scaleY = 1.05f
+                                    alpha = 0.94f
+                                    shadowElevation = 18f
+                                }
+                            },
                         onMoveLeft = {
-                            if (idx > 0 && currentDoc != null) {
+                            if (idx > 0) {
                                 scope.launch {
-                                    val mutable = pages.toMutableList()
+                                    val mutable = localPages.toMutableList()
                                     val moved = mutable.removeAt(idx)
                                     mutable.add(idx - 1, moved)
+                                    localPages = mutable
                                     val renumbered = mutable.mapIndexed { i, p -> p.copy(pageOrder = i + 1) }
                                     pageRepository.savePages(currentDoc.id, renumbered)
                                     val updatedDoc = currentDoc.copy(updatedAt = System.currentTimeMillis())
@@ -509,11 +623,12 @@ fun DocumentDetailScreen(
                             }
                         },
                         onMoveRight = {
-                            if (idx < pages.lastIndex && currentDoc != null) {
+                            if (idx < localPages.lastIndex) {
                                 scope.launch {
-                                    val mutable = pages.toMutableList()
+                                    val mutable = localPages.toMutableList()
                                     val moved = mutable.removeAt(idx)
                                     mutable.add(idx + 1, moved)
+                                    localPages = mutable
                                     val renumbered = mutable.mapIndexed { i, p -> p.copy(pageOrder = i + 1) }
                                     pageRepository.savePages(currentDoc.id, renumbered)
                                     val updatedDoc = currentDoc.copy(updatedAt = System.currentTimeMillis())
@@ -523,14 +638,16 @@ fun DocumentDetailScreen(
                             }
                         },
                         onDelete = {
-                            if (pages.size > 1) {
+                            if (localPages.size > 1) {
                                 deletingPage = page
                             }
                         },
                         onRotate = { rotatePage(page) },
                         onClick = {
-                            currentPageIndex = idx
-                            isGridPages = false
+                            if (draggingPageId == null) {
+                                currentPageIndex = idx
+                                isGridPages = false
+                            }
                         }
                     )
                 }
@@ -960,7 +1077,9 @@ private fun SquarePageGridItem(
     onMoveRight: () -> Unit,
     onRotate: () -> Unit,
     onDelete: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    isDragging: Boolean = false,
+    modifier: Modifier = Modifier
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val bitmap by produceState<Bitmap?>(initialValue = null, page.id, page.processedImagePath, page.originalImagePath, previewVersion) {
@@ -975,10 +1094,10 @@ private fun SquarePageGridItem(
     }
     Card(
         shape = RoundedCornerShape(8.dp),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .aspectRatio(0.75f)
-            .clickable(onClick = onClick)
+            .clickable(enabled = !isDragging, onClick = onClick)
     ) {
         Box(
             modifier = Modifier

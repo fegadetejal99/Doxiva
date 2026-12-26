@@ -139,11 +139,12 @@ data class ImageProcessingSettings(
                     mode = mode,
                     cropQuad = keepQuad,
                     rotationDegrees = rotationDegrees,
-                    contrast = 1.18f,
-                    saturation = 1.24f,
-                    sharpness = 0.58f,
-                    backgroundWhitening = 0.48f,
-                    shadows = 0.68f
+                    contrast = 1.12f,
+                    highlights = -0.08f,
+                    saturation = 1.16f,
+                    sharpness = 0.45f,
+                    backgroundWhitening = 0.24f,
+                    shadows = 0.36f
                 )
                 EnhancementMode.RESTORE_LINES -> ImageProcessingSettings(
                     mode = mode,

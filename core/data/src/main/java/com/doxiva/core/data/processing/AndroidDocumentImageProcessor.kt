@@ -494,13 +494,45 @@ class AndroidDocumentImageProcessor(
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
-        val scale = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height, 1f)
-        if (scale >= 0.99f) return decoded
-        val targetW = max(1, (decoded.width * scale).roundToInt())
-        val targetH = max(1, (decoded.height * scale).roundToInt())
-        val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
-        if (scaled !== decoded) decoded.recycle()
+        val oriented = applyExifOrientation(bytes, decoded)
+        val scale = minOf(maxDim.toFloat() / oriented.width, maxDim.toFloat() / oriented.height, 1f)
+        if (scale >= 0.99f) return oriented
+        val targetW = max(1, (oriented.width * scale).roundToInt())
+        val targetH = max(1, (oriented.height * scale).roundToInt())
+        val scaled = Bitmap.createScaledBitmap(oriented, targetW, targetH, true)
+        if (scaled !== oriented) oriented.recycle()
         return scaled
+    }
+
+    private fun applyExifOrientation(bytes: ByteArray, bitmap: Bitmap): Bitmap {
+        val orientation = runCatching {
+            android.media.ExifInterface(java.io.ByteArrayInputStream(bytes))
+                .getAttributeInt(
+                    android.media.ExifInterface.TAG_ORIENTATION,
+                    android.media.ExifInterface.ORIENTATION_NORMAL
+                )
+        }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+
+        val matrix = Matrix()
+        when (orientation) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            android.media.ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            android.media.ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (transformed !== bitmap) bitmap.recycle()
+        return transformed
     }
 
     private fun detectQuadFromBitmap(bitmap: Bitmap): DocumentQuad {
@@ -516,14 +548,20 @@ class AndroidDocumentImageProcessor(
         val w = source.width.toFloat()
         val h = source.height.toFloat()
 
-        val tlX = quad.topLeft.x * w
-        val tlY = quad.topLeft.y * h
-        val trX = quad.topRight.x * w
-        val trY = quad.topRight.y * h
-        val brX = quad.bottomRight.x * w
-        val brY = quad.bottomRight.y * h
-        val blX = quad.bottomLeft.x * w
-        val blY = quad.bottomLeft.y * h
+        // Slight inward inset toward the quad centroid prevents sub-pixel background slivers
+        // caused by rounded card corners, slight lens distortion, or thumb placement on edges.
+        val cx = (quad.topLeft.x + quad.topRight.x + quad.bottomRight.x + quad.bottomLeft.x) * 0.25f
+        val cy = (quad.topLeft.y + quad.topRight.y + quad.bottomRight.y + quad.bottomLeft.y) * 0.25f
+        fun inset(px: Float, py: Float): Pair<Float, Float> {
+            val ix = px + (cx - px) * CROP_INSET_FRACTION
+            val iy = py + (cy - py) * CROP_INSET_FRACTION
+            return Pair((ix.coerceIn(0f, 1f)) * w, (iy.coerceIn(0f, 1f)) * h)
+        }
+
+        val (tlX, tlY) = inset(quad.topLeft.x, quad.topLeft.y)
+        val (trX, trY) = inset(quad.topRight.x, quad.topRight.y)
+        val (brX, brY) = inset(quad.bottomRight.x, quad.bottomRight.y)
+        val (blX, blY) = inset(quad.bottomLeft.x, quad.bottomLeft.y)
 
         val topWidth = hypot(trX - tlX, trY - tlY)
         val bottomWidth = hypot(brX - blX, brY - blY)
@@ -553,6 +591,7 @@ class AndroidDocumentImageProcessor(
 
         val output = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
+        canvas.drawColor(android.graphics.Color.WHITE)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         canvas.drawBitmap(source, matrix, paint)
         return output
@@ -577,5 +616,6 @@ class AndroidDocumentImageProcessor(
         private const val MAX_EXPORT_DIMENSION_PX = 3000
         private const val MAX_DECODE_FOR_CROP_PX = 4096
         private const val EXPORT_JPEG_QUALITY = 95
+        private const val CROP_INSET_FRACTION = 0.012f
     }
 }

@@ -233,6 +233,45 @@ class DocumentQuadDetectorTest {
     }
 
     @Test
+    fun keepsWarmHeaderOnHandHeldCard() {
+        val w = 360
+        val h = 480
+        val pixels = makeCanvas(w, h, rgb(154, 105, 92))
+        fillRect(pixels, w, h, .21f, .32f, .80f, .60f, rgb(174, 131, 111))
+        fillRect(pixels, w, h, .21f, .38f, .80f, .60f, rgb(176, 202, 193))
+        fillRect(pixels, w, h, .34f, .35f, .60f, .36f, rgb(31, 82, 60))
+        fillRect(pixels, w, h, .57f, .39f, .77f, .52f, rgb(43, 45, 42))
+
+        val quad = DocumentQuadDetector.detectFromArgb(pixels, w, h)
+        assertNear(.32f, quad.topLeft.y, .012f, "TL.y")
+        assertNear(.32f, quad.topRight.y, .012f, "TR.y")
+        assertNear(.60f, quad.bottomRight.y, .012f, "BR.y")
+        assertNear(.21f, quad.topLeft.x, .012f, "TL.x")
+        assertNear(.80f, quad.bottomRight.x, .012f, "BR.x")
+    }
+
+    @Test
+    fun keepsFullColoredCardBandAgainstSimilarBeigeBackground() {
+        val w = 320
+        val h = 240
+        val pixels = makeCanvas(w, h, rgb(174, 158, 137))
+        // Card face is only subtly different from the tabletop. Its blue edge and
+        // colored header/footer identify the complete physical card boundary.
+        fillRect(pixels, w, h, 0.18f, 0.30f, 0.82f, 0.70f, rgb(181, 166, 148))
+        fillRect(pixels, w, h, 0.18f, 0.30f, 0.82f, 0.33f, rgb(54, 117, 166))
+        fillRect(pixels, w, h, 0.18f, 0.67f, 0.82f, 0.70f, rgb(56, 122, 170))
+        fillRect(pixels, w, h, 0.30f, 0.41f, 0.60f, 0.44f, rgb(42, 44, 46))
+        fillRect(pixels, w, h, 0.60f, 0.40f, 0.77f, 0.60f, rgb(35, 39, 40))
+
+        val quad = DocumentQuadDetector.detectFromArgb(pixels, w, h)
+        assertFalse("Should detect the card", quad.isFullFrame())
+        assertNear(0.18f, quad.topLeft.x, 0.055f, "TL.x")
+        assertNear(0.30f, quad.topLeft.y, 0.055f, "TL.y")
+        assertNear(0.82f, quad.bottomRight.x, 0.055f, "BR.x")
+        assertNear(0.70f, quad.bottomRight.y, 0.055f, "BR.y")
+    }
+
+    @Test
     fun detectsAadhaarCardOnLightWoodTable() {
         // Low-luma-contrast case: white card on light beige wooden desk
         val w = 240

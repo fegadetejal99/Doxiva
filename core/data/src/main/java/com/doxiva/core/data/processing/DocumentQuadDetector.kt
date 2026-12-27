@@ -115,12 +115,87 @@ object DocumentQuadDetector {
         return DocumentQuad(q[0], q[1], q[2], q[3])
     }
 
+    // A printed header can win the line fit on a landscape card. Search for a
+    // near-parallel outer edge only when both side boundaries continue past it.
+    private fun recoverCardHeader(q: DocumentQuad, pixels: IntArray, w: Int, h: Int): DocumentQuad {
+        if (q.isFullFrame()) return q
+        fun pixel(p: NormalizedPoint) = Pt(p.x * w, p.y * h)
+        val a = pixel(q.topLeft)
+        val initialRight = pixel(q.topRight)
+        val initialBottom = pixel(q.bottomRight)
+        val d = pixel(q.bottomLeft)
+        fun length(u: Pt, v: Pt) = hypot(u.x - v.x, u.y - v.y)
+        val width = length(a, initialRight)
+        val height = (length(a, d) + length(initialRight, initialBottom)) / 2
+        if (width < 100 || width / height !in 1.78f..2.5f) return q
+
+        fun along(u: Pt, v: Pt, t: Float) = Pt(u.x + (v.x - u.x) * t, u.y + (v.y - u.y) * t)
+        fun sample(x: Float, y: Float): Int? {
+            val ix = x.roundToInt()
+            val iy = y.roundToInt()
+            if (ix !in 0 until w || iy !in 0 until h) return null
+            return pixels[iy * w + ix]
+        }
+        fun support(u: Pt, v: Pt, radius: Float): Int {
+            val scale = radius / length(u, v)
+            val dx = (v.y - u.y) * scale
+            val dy = (u.x - v.x) * scale
+            return (1..32).count { i ->
+                val p = along(u, v, i / 33f)
+                val l = sample(p.x - dx, p.y - dy) ?: return@count false
+                val r = sample(p.x + dx, p.y + dy) ?: return@count false
+                abs((l and 255) - (r and 255)) +
+                    abs((l shr 8 and 255) - (r shr 8 and 255)) +
+                    abs((l shr 16 and 255) - (r shr 16 and 255)) >= 38
+            }
+        }
+        // Dense print near the right margin can also displace the fitted side.
+        var b = initialRight
+        var c = initialBottom
+        var sideHits = support(b, c, 2f)
+        if (sideHits < 26) {
+            for (offset in 2..(width * .06f).roundToInt()) {
+                val top = along(initialRight, a, -offset / width)
+                val bottom = along(initialBottom, d, -offset / width)
+                val count = support(top, bottom, 2f)
+                if (count >= 28 && count > sideHits) {
+                    b = top
+                    c = bottom
+                    sideHits = count
+                }
+            }
+        }
+        var best = q
+        var hits = 20
+        val expected = length(a, b) / 1.586f - height
+        val step = max(1, (width / 450).roundToInt())
+        for (shift in (expected * .65f).roundToInt()..(expected * 1.35f).roundToInt() step step) {
+            val left = along(a, d, -shift / height)
+            if (support(a, left, 4f) < 19) continue
+            val tilt = min(width * .05f, expected * .45f).roundToInt()
+            for (delta in -tilt..tilt step step) {
+                val right = along(b, c, -(shift + delta) / height)
+                val score = support(left, right, 2f)
+                if (score <= hits || support(b, right, 4f) < 19) continue
+                val corners = listOf(left, right, c, d)
+                if (!isValidConvexQuad(corners, w, h) ||
+                    corners.any { it.x !in 0f..w.toFloat() || it.y !in 0f..h.toFloat() }) continue
+                hits = score
+                best = q.copy(topLeft = NormalizedPoint(left.x / w, left.y / h),
+                    topRight = NormalizedPoint(right.x / w, right.y / h),
+                    bottomRight = NormalizedPoint(c.x / w, c.y / h))
+            }
+        }
+        return best
+    }
+
     fun detectFromArgb(pixels: IntArray, width: Int, height: Int): DocumentQuad {
         if (width < 16 || height < 16 || pixels.size < width * height) {
             return DocumentQuad.DEFAULT_FULL_FRAME
         }
         val grid = downsampleArgb(pixels, width, height, WORK_MAX_DIM)
-        val full = detectFromGrid(grid, pixels, width, height)
+        val detected = detectFromGrid(grid, pixels, width, height)
+        val full = recoverCardHeader(detected, pixels, width, height)
         if (full.isFullFrame()) return partialBoundary(pixels, width, height)
         // A printed table may form a rectangle inside the sheet. Only extend a
         // fitted boundary if the paper also continues across that apparent edge.

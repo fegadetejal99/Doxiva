@@ -68,7 +68,8 @@ object DocumentQuadDetector {
 
     private data class Candidate(
         val quad: List<Pt>,
-        val score: Float
+        val score: Float,
+        val supportedEnds: Boolean = false
     )
 
     private data class Line2D(
@@ -83,7 +84,88 @@ object DocumentQuadDetector {
             return DocumentQuad.DEFAULT_FULL_FRAME
         }
         val grid = downsampleArgb(pixels, width, height, WORK_MAX_DIM)
-        return detectFromGrid(grid)
+        return detectFromGrid(grid, pixels, width, height)
+    }
+
+    // Recheck each winning side against the actual photo. Sample away from rounded
+    // corners, where the desk is visible even when the straight edges are correct.
+    private fun alignToPaper(q: List<Pt>, pixels: IntArray, w: Int, h: Int): List<Pt> {
+        val shortest = q.indices.minOf { i ->
+            val b = q[(i + 1) % 4]
+            hypot(b.x - q[i].x, b.y - q[i].y)
+        }
+        val radius = (shortest * 0.018f).roundToInt().coerceIn(2, 10)
+        val reach = (shortest * 0.13f).roundToInt().coerceIn(5, 64)
+        fun contrast(a: Int, b: Int) = abs((a and 255) - (b and 255)) +
+            abs((a shr 8 and 255) - (b shr 8 and 255)) +
+            abs((a shr 16 and 255) - (b shr 16 and 255))
+
+        val sides = q.mapIndexed { i, a ->
+            val b = q[(i + 1) % 4]
+            val len = hypot(b.x - a.x, b.y - a.y)
+            val dx = (b.x - a.x) / len
+            val dy = (b.y - a.y) / len
+            val offsets = mutableListOf<Float>()
+            val extensions = mutableListOf<Float>()
+            for (j in 0 until 40) {
+                val t = 0.1f + 0.8f * j / 39
+                val x = a.x + (b.x - a.x) * t
+                val y = a.y + (b.y - a.y) * t
+                fun sample(d: Float): Int? {
+                    val px = x + dy * d
+                    val py = y - dx * d
+                    if (px < 0 || py < 0 || px >= w || py >= h) return null
+                    return pixels[py.toInt() * w + px.toInt()]
+                }
+                val inner = sample(-radius.toFloat()) ?: continue
+                // Dense print can win the first line fit. Search beyond it for a
+                // continuous strip matching the page, followed by a different background.
+                val far = sample(reach.toFloat())
+                if (far != null) {
+                    val reference = listOfNotNull(sample(-2f * radius), sample(-3f * radius), sample(-4f * radius), inner)
+                    for (d in reach - 2 downTo radius + 1) {
+                        val paper = sample(d - 1f) ?: break
+                        val background = sample(d + 1f) ?: break
+                        val jump = contrast(paper, background)
+                        if (jump < 65 || contrast(background, far) > jump * 0.6f) continue
+                        if (reference.none { contrast(it, paper) < jump * 0.45f }) continue
+                        if (contrast(sample(d * 0.65f) ?: break, paper) > jump * 0.55f) continue
+                        extensions += d - 0.5f
+                        break
+                    }
+                }
+                val outer = sample(radius.toFloat()) ?: continue
+                val separation = contrast(inner, outer)
+                if (separation < 30) continue
+                // Walk from outside towards paper. Locate the halfway point of the
+                // local colour transition, independent of brightness and polarity.
+                var previous = -separation
+                for (d in radius - 1 downTo -radius) {
+                    val at = sample(d.toFloat()) ?: break
+                    val balance = contrast(at, outer) - contrast(at, inner)
+                    if (balance >= 0) {
+                        offsets += d + balance.toFloat() / (balance - previous)
+                        break
+                    }
+                    previous = balance
+                }
+            }
+            // Ignore fingers, text, glare and ambiguous edges. Never guess an extension
+            // without agreement along most of the edge.
+            val middle = if (offsets.size >= 22) median(offsets.toFloatArray()) else 0f
+            val spread = max(1f, radius * 0.25f)
+            val extension = if (extensions.size >= 26) median(extensions.toFloatArray()) else 0f
+            val shift = if (extensions.count { abs(it - extension) <= spread * 2 } >= 26) extension
+            else if (offsets.count { abs(it - middle) <= spread } >= 22)
+                middle.coerceIn(-spread, radius * 0.8f) else 0f
+            Line2D(a.x + dy * shift, a.y - dx * shift, dx, dy)
+        }
+        val corners = sides.mapIndexed { i, line ->
+            val point = intersectLines(sides[(i + 3) % 4], line) ?: return q
+            if (hypot(point.x - q[i].x, point.y - q[i].y) > reach * 1.6f) return q
+            point
+        }
+        return if (isValidConvexQuad(corners, w, h)) corners else q
     }
 
     fun detectFromLuma(luma: IntArray, width: Int, height: Int): DocumentQuad {
@@ -94,7 +176,7 @@ object DocumentQuadDetector {
         return detectFromGrid(grid)
     }
 
-    private fun detectFromGrid(grid: Grid): DocumentQuad {
+    private fun detectFromGrid(grid: Grid, pixels: IntArray? = null, width: Int = 0, height: Int = 0): DocumentQuad {
         val w = grid.w
         val h = grid.h
         if (w < 16 || h < 16) return DocumentQuad.DEFAULT_FULL_FRAME
@@ -128,6 +210,20 @@ object DocumentQuadDetector {
         if (smoothR != null && smoothG != null && smoothB != null) {
             val (dist, borderDist) = computeBorderColorDistance(smoothR, smoothG, smoothB, w, h)
             val distStats = robustSpread(borderDist)
+            // On a uniform desk a shadow can make one half darker and the other
+            // lighter than the desk. Retain subtle colour differences across the transition.
+            if (distStats <= 8f && median(borderDist) < 10f) {
+                // The equal-brightness strip can split a single page into two blobs.
+                // Join the visible parts via their hull, then require edge support on all sides.
+                val mask = morphOpen(thresholdMask(dist, 16f), w, h)
+                val boundary = extractBoundaryPoints(mask, w, h)
+                if (boundary.size >= 12) {
+                    findMaxAreaQuad(simplifyClosedPolygon(convexHull(boundary), 20))
+                        ?.let { orderCorners(it) }
+                        ?.takeIf { isValidConvexQuad(it, w, h) }
+                        ?.let { candidates += Candidate(it, MIN_CONFIDENCE_SCORE) }
+                }
+            }
             addMaskCandidate(candidates, thresholdMask(dist, max(22f, distStats * 2.2f)), w, h, edges, smoothLuma, smoothCb, smoothCr, preferTight = false)
             addMaskCandidate(candidates, thresholdMask(dist, max(36f, distStats * 3.3f)), w, h, edges, smoothLuma, smoothCb, smoothCr, preferTight = false)
         }
@@ -139,6 +235,13 @@ object DocumentQuadDetector {
         val lumaDiff = FloatArray(w * h) { i -> abs(smoothLuma[i] - bgLumaMedian) }
         addMaskCandidate(candidates, thresholdMask(lumaDiff, max(18f, bgLumaSpread * 2.2f)), w, h, edges, smoothLuma, smoothCb, smoothCr, preferTight = false)
         addMaskCandidate(candidates, thresholdMask(lumaDiff, max(30f, bgLumaSpread * 3.2f)), w, h, edges, smoothLuma, smoothCb, smoothCr, preferTight = false)
+
+        // A pale sheet on a light table can be closer to the table than to its own ink.
+        // Segment bright paper independently of printed text and dark clutter.
+        if (bgLumaSpread < 12f && bgLumaMedian > 140f) {
+            addMaskCandidate(candidates, BooleanArray(w*h) { grid.luma[it] > bgLumaMedian + 12f },
+                w, h, edges, smoothLuma, smoothCb, smoothCr, preferTight = false)
+        }
 
         // 4. Otsu bimodal threshold masks (recovers when one side touches the frame edge)
         val otsu = computeOtsuThreshold(smoothLuma)
@@ -175,6 +278,43 @@ object DocumentQuadDetector {
         // If a tight color-matched card quad accidentally trimmed off a colored header/footer band
         // (common on Driving Licences, Aadhaar cards, and invoices), snap outward to the outer edge.
         val finalQuad = expandForBorderedBands(best.quad, w, h, edges, smoothLuma, smoothCb, smoothCr)
+
+        if (pixels != null) {
+            val alternatives = listOf(Candidate(finalQuad, best.score + 0.16f)) + candidates
+            fun verify(options: List<Candidate>) = options.distinctBy { it.quad }.mapNotNull { candidate ->
+                val points = candidate.quad.map { Pt(it.x * width / (w - 1), it.y * height / (h - 1)) }
+                refineBoundary(points, pixels, width, height, candidate.score)
+            }
+            // If brightness and centre segmentation failed, separate colour from
+            // lighting. Try both sides of the scene's chroma histogram split so
+            // paper can be warmer or cooler than the surrounding surface.
+            val verified = verify(alternatives).ifEmpty {
+                val extra = mutableListOf<Candidate>()
+                for (channel in listOfNotNull(smoothCb, smoothCr)) {
+                    val split = computeOtsuThreshold(channel)
+                    if (split.separation < 10f) continue
+                    for (sign in listOf(-1, 1)) for (bias in listOf(0f, 0.25f, -0.25f)) {
+                        val mask = BooleanArray(w * h) {
+                            sign * (channel[it] - split.threshold) > bias * split.separation
+                        }
+                        addMaskCandidate(extra, mask, w, h, edges, smoothLuma, smoothCb, smoothCr, preferTight = false)
+                    }
+                }
+                verify(extra.filter { it.score >= MIN_CONFIDENCE_SCORE })
+            }
+            val strongest = verified.maxByOrNull { it.score } ?: return DocumentQuad.DEFAULT_FULL_FRAME
+            // A printed column or a shadow boundary can appear stronger than the paper.
+            // Prefer a supported extension when three of the four page edges still agree.
+            val area = polygonArea(strongest.quad)
+            val tolerance = max(3f, max(width, height) * 0.009f)
+            val refined = verified.filter { candidate ->
+                candidate.supportedEnds && candidate.score >= strongest.score - 0.32f &&
+                    polygonArea(candidate.quad) > area * 1.08f &&
+                    matchingSides(strongest.quad, candidate.quad, tolerance) >= 3
+            }.maxByOrNull { polygonArea(it.quad) } ?: strongest
+            val q = alignToPaper(refined.quad, pixels, width, height).map { NormalizedPoint((it.x / width).coerceIn(0f, 1f), (it.y / height).coerceIn(0f, 1f)) }
+            return DocumentQuad(q[0], q[1], q[2], q[3])
+        }
 
         return DocumentQuad(
             topLeft = NormalizedPoint((finalQuad[0].x / (w - 1f)).coerceIn(0f, 1f), (finalQuad[0].y / (h - 1f)).coerceIn(0f, 1f)),
@@ -779,6 +919,94 @@ object DocumentQuadDetector {
             refined += Pt(hit.x.coerceIn(0f, (w - 1).toFloat()), hit.y.coerceIn(0f, (h - 1).toFloat()))
         }
         return refined
+    }
+
+    private fun matchingSides(inner: List<Pt>, outer: List<Pt>, tolerance: Float): Int =
+        (0..3).count { i ->
+            val j = (i + 1) % 4
+            val a = outer[i]
+            val dx = outer[j].x - a.x
+            val dy = outer[j].y - a.y
+            val limit = tolerance * hypot(dx, dy)
+            fun near(p: Pt) = abs((p.x - a.x) * dy - (p.y - a.y) * dx) <= limit
+            near(inner[i]) && near(inner[j])
+        }
+
+    // Search along each side's normal at source resolution. Require a coherent line
+    // over most of the side so a shadow, printed line or nearby object cannot pull a corner.
+    private fun refineBoundary(q: List<Pt>, pixels: IntArray, w: Int, h: Int, score: Float): Candidate? {
+        val radius = (max(w, h) / 28).coerceIn(6, 48)
+        val lines = mutableListOf<Line2D>()
+        var support = 0f
+        var supportedEnds = true
+        for (i in 0..3) {
+            val a = q[i]
+            val b = q[(i+1)%4]
+            val length = hypot(b.x-a.x, b.y-a.y)
+            if (length < 12f) return null
+            val nx = (a.y-b.y)/length
+            val ny = (b.x-a.x)/length
+            val hits = mutableListOf<Pt>()
+            for (j in 0 until 48) {
+                val t = 0.06f + j * 0.88f / 47
+                val x = a.x + t*(b.x-a.x)
+                val y = a.y + t*(b.y-a.y)
+                var strongest = 24f
+                var hit: Pt? = null
+                for (d in -radius..radius) {
+                    val px = x + nx*d
+                    val py = y + ny*d
+                    if (px < 2 || py < 2 || px >= w-2 || py >= h-2) continue
+                    val inside = pixels[(py+ny*1.5f).toInt()*w + (px+nx*1.5f).toInt()]
+                    val outside = pixels[(py-ny*1.5f).toInt()*w + (px-nx*1.5f).toInt()]
+                    val contrast = abs((inside and 255)-(outside and 255)) +
+                        abs((inside shr 8 and 255)-(outside shr 8 and 255)) +
+                        abs((inside shr 16 and 255)-(outside shr 16 and 255))
+                    val strength = contrast * (1f - 0.25f*abs(d)/radius)
+                    if (strength > strongest) {
+                        strongest = strength
+                        hit = Pt(px, py)
+                    }
+                }
+                hit?.let { hits.add(it) }
+            }
+            // Deterministic consensus fit using pairs separated along the edge.
+            if (hits.size < 16) return null
+            var best = emptyList<Pt>()
+            for (j in 0 until hits.size/2 step 3) for (k in j+hits.size/2 until hits.size step 3) {
+                val u = hits[j]
+                val v = hits[k]
+                val dx = v.x-u.x
+                val dy = v.y-u.y
+                val len = hypot(dx, dy)
+                if (abs(dx*nx+dy*ny) > len*0.23f) continue
+                val inliers = hits.filter { abs((it.x-u.x)*dy - (it.y-u.y)*dx) <= 2.2f*len }
+                if (inliers.size > best.size) best = inliers
+            }
+            if (best.size < 16) return null
+            // An isolated desk stripe may align with the page but has no connecting sides.
+            fun position(p: Pt) = ((p.x-a.x)*ny - (p.y-a.y)*nx) / length
+            if (position(best.first()) > 0.18f || position(best.last()) < 0.82f) supportedEnds = false
+            val line = fitLineTls(best) ?: return null
+            // Place the visible automatic guide just inside the transition. This is
+            // at most 1.5 detection pixels and never applied to a hand-adjusted quad.
+            val inset = min(1.5f, length * 0.005f)
+            lines += line.copy(px = line.px + nx * inset, py = line.py + ny * inset)
+            support += best.size / 192f
+        }
+        if (support < 0.58f) return null
+        val corners = (0..3).map { i ->
+            val p = intersectLines(lines[(i+3)%4], lines[i]) ?: return null
+            if (hypot(p.x-q[i].x, p.y-q[i].y) > radius*2) return null
+            p
+        }
+        for (i in 0..3) {
+            val a = corners[i]
+            val b = corners[(i+1)%4]
+            val c = corners[(i+2)%4]
+            if ((b.x-a.x)*(c.y-b.y) <= (b.y-a.y)*(c.x-b.x)) return null
+        }
+        return Candidate(corners, score * 0.35f + support, supportedEnds)
     }
 
     private fun fitLineTlsTrimmed(pts: List<Pt>): Line2D? {

@@ -151,8 +151,8 @@ fun ExportBottomSheet(
             title = { Text("Preview • " + android.text.format.Formatter.formatFileSize(context, payload.bytes.size.toLong())) },
             text = {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.fillMaxWidth().weight(1f, fill = false), contentAlignment = Alignment.Center) {
-                        image?.let { Image(it.asImageBitmap(), "Page ${page + 1}", Modifier.fillMaxWidth()) }
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = false).verticalPageDrag(page, count) { page = it }, contentAlignment = Alignment.Center) {
+                        image?.let { Image(it.asImageBitmap(), "Export preview page ${page + 1}", Modifier.fillMaxWidth()) }
                             ?: CircularProgressIndicator()
                     }
                     if (count > 1) Row(verticalAlignment = Alignment.CenterVertically) {

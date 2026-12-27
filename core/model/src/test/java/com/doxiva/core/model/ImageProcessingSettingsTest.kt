@@ -7,6 +7,15 @@ import org.junit.Test
 
 class ImageProcessingSettingsTest {
 
+    @Test fun smallEdgeCorrectionsAreNotDiscarded() {
+        val quad = DocumentQuad.DEFAULT_FULL_FRAME.copy(
+            topLeft = NormalizedPoint(0.003f, 0f),
+            bottomLeft = NormalizedPoint(0.003f, 1f)
+        )
+        assertFalse(quad.isFullFrame())
+        assertFalse(ImageProcessingSettings.original().copy(cropQuad = quad).isIdentity)
+    }
+
     @Test
     fun `settings with all 11 controls round trip to and from json`() {
         val quad = DocumentQuad(

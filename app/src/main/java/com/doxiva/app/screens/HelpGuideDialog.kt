@@ -114,7 +114,7 @@ private val doxivaHelpSections = listOf(
             "Use the controls next to Favorites to sort, filter by date or type, and switch views.",
             "Hold a document to select it. Use the action bar to delete, share, move, copy or merge. Tap the selection count to review.",
             "In Merge, hold and drag documents to reorder. Export PDF previews the combined result without moving originals.",
-            "Open a document and swipe to read. Choose Pages to rearrange or select pages for rotation, extraction and deletion.",
+            "Scroll vertically to read. Choose Horizontal paging from the menu for side-to-side swiping. Choose Pages to rearrange or select pages for rotation, extraction and deletion.",
             "Create nested folders, move documents between folders, or remove them back to the main list.",
             "Move to Folder lets you create a brand-new folder and move in one tap.",
             "Search live across folders, titles, categories, tags, issuer, recipient, and reference numbers.",

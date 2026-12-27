@@ -11,6 +11,9 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
@@ -140,6 +143,45 @@ internal fun formatCompactDocMeta(doc: Document): String {
         if (cat != null) add(cat) else add("${doc.pageCount}p")
     }
     return parts.joinToString(" • ")
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun DocsToolbar(
+    searching: Boolean,
+    active: String,
+    filtered: Boolean,
+    onFilters: () -> Unit,
+    onSelect: (String) -> Unit,
+    actions: @Composable () -> Unit
+) {
+    val labels = if (searching) listOf("All folders", "This folder") else listOf("All", "Recent", "Favorites")
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Measure the actions first. Filters can wrap as the available width or font scale changes.
+        FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            labels.forEach { label ->
+                val selected = active == label
+                Box(
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .selectable(selected = selected, onClick = { onSelect(label) },
+                            role = androidx.compose.ui.semantics.Role.Tab),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.background(
+                            if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                            RoundedCornerShape(16.dp)
+                        ).padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                }
+            }
+            if (filtered) FilterChip(selected = true, onClick = onFilters, label = { Text("Filters •") })
+        }
+        actions()
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -533,21 +575,18 @@ fun DocumentsScreen(
                         }
                     }
                 )
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (filteredByDetails) item { FilterChip(selected = true, onClick = { searchFilters = true },
-                            label = { Text("Filters •") }) }
+                DocsToolbar(
+                    searching = trimmedQuery.isNotEmpty(),
+                    active = if (trimmedQuery.isEmpty()) filter else if (localSearch) "This folder" else "All folders",
+                    filtered = filteredByDetails,
+                    onFilters = { searchFilters = true },
+                    onSelect = { label ->
                         if (trimmedQuery.isNotEmpty()) {
-                            items(listOf("All folders", "This folder")) { label ->
-                                FilterChip(selected = localSearch == (label == "This folder"),
-                                    onClick = { localSearch = label == "This folder"; filter = "All" }, label = { Text(label) })
-                            }
-                        } else {
-                            items(listOf("All", "Recent", "Favorites")) { label ->
-                                FilterChip(selected = filter == label, onClick = { filter = label }, label = { Text(label) })
-                            }
-                        }
+                            localSearch = label == "This folder"
+                            filter = "All"
+                        } else filter = label
                     }
+                ) {
                     Box {
                         IconButton(onClick = { showSort = true }) { Icon(Icons.AutoMirrored.Outlined.Sort, "Sort documents") }
                         DropdownMenu(expanded = showSort, onDismissRequest = { showSort = false }) {
@@ -562,11 +601,27 @@ fun DocumentsScreen(
                             }
                         }
                     }
-                    IconButton(onClick = {
-                        scope.launch { preferencesRepository.setViewDensity(if (viewDensity == ViewDensity.COMPACT_LIST)
-                            ViewDensity.GRID_2COL else ViewDensity.COMPACT_LIST) }
-                    }) { Icon(if (viewDensity == ViewDensity.COMPACT_LIST) Icons.Outlined.GridView
-                        else Icons.AutoMirrored.Outlined.ViewList, "Switch grid or list") }
+                    Box {
+                        var layoutMenu by remember { mutableStateOf(false) }
+                        IconButton(onClick = { layoutMenu = true }) {
+                            Icon(if (viewDensity == ViewDensity.COMPACT_LIST) Icons.AutoMirrored.Outlined.ViewList
+                                else Icons.Outlined.GridView, "Docs layout")
+                        }
+                        DropdownMenu(expanded = layoutMenu, onDismissRequest = { layoutMenu = false }) {
+                            ViewDensity.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.label) },
+                                    trailingIcon = {
+                                        if (option == viewDensity) Icon(Icons.Outlined.CheckCircle, "Selected")
+                                    },
+                                    onClick = {
+                                        layoutMenu = false
+                                        scope.launch { preferencesRepository.setViewDensity(option) }
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
             if (searchFocused && !showTrash && !isSelectionMode && searchQuery.isEmpty() && history.isNotEmpty()) {
@@ -697,13 +752,14 @@ fun DocumentsScreen(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(128.dp),
+                    columns = viewDensity.columns?.let { GridCells.Fixed(it) }
+                        ?: GridCells.Adaptive(96.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)),
                     contentPadding = PaddingValues(bottom = 88.dp),
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 10.dp, vertical = DoxivaSpacing.xs),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(horizontal = 8.dp, vertical = DoxivaSpacing.xs),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (childFolders.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Text("Folders", style = MaterialTheme.typography.titleSmall) }
                     gridItems(childFolders, key = { "folder_${it.id}" }) { folder ->
@@ -1087,40 +1143,13 @@ private fun FolderItemCard(
                 }
             }
         } else {
-            Column {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(0.75f)
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Folder,
-                        contentDescription = folder.name,
-                        tint = FolderTint,
-                        modifier = Modifier.size(54.dp)
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 8.dp, end = 0.dp, top = 6.dp, bottom = 6.dp),
+            Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                Row(Modifier.fillMaxWidth().padding(start = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = folder.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "$docCount",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Icon(Icons.Outlined.Folder, contentDescription = null,
+                        tint = FolderTint, modifier = Modifier.weight(1f, fill = false).size(32.dp))
                     IconButton(onClick = { showMenu = true }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.MoreVert, contentDescription = "Folder options")
                         DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
@@ -1132,6 +1161,11 @@ private fun FolderItemCard(
                         }
                     }
                 }
+                Text(folder.name, modifier = Modifier.padding(horizontal = 8.dp),
+                    style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (docCount == 1) "1 doc" else "$docCount docs",
+                    modifier = Modifier.padding(horizontal = 8.dp), maxLines = 1,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -1309,7 +1343,7 @@ fun CompactDocumentItem(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(0.75f)
+                                .aspectRatio(1f)
                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1318,7 +1352,7 @@ fun CompactDocumentItem(
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
                                     contentDescription = doc.title,
-                                    contentScale = ContentScale.Crop,
+                                    contentScale = ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
@@ -1331,47 +1365,35 @@ fun CompactDocumentItem(
                             }
                         }
                     }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 8.dp, end = 0.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = doc.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = location ?: formatCompactDocMeta(doc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        // Hide overflow menu while in selection mode
-                        if (!isSelectionMode) {
-                            DocumentOverflowMenu(
-                                isTrash = isTrash,
-                                showMenu = showMenu,
-                                onShowMenu = { showMenu = it },
-                                onOpen = onOpen,
-                                onMove = onMove,
-                                onRename = onRename,
-                                onPdfTools = onPdfTools,
-                                onExport = onExport,
-                                onCopy = onCopy,
-                                onDelete = onDelete,
-                                onRestore = onRestore,
-                                onHardDelete = onHardDelete
-                            )
-                        }
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
+                        Text(doc.title, style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(location ?: formatCompactDocMeta(doc),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
+                if (!isSelectionMode) {
+                    Box(Modifier.align(Alignment.TopEnd)) {
+                        DocumentOverflowMenu(
+                            overPreview = true,
+                            isTrash = isTrash,
+                            showMenu = showMenu,
+                            onShowMenu = { showMenu = it },
+                            onOpen = onOpen,
+                            onMove = onMove,
+                            onRename = onRename,
+                            onPdfTools = onPdfTools,
+                            onExport = onExport,
+                            onCopy = onCopy,
+                            onDelete = onDelete,
+                            onRestore = onRestore,
+                            onHardDelete = onHardDelete
+                        )
+                    }
+                }
+
             }
 
             // Selection tint overlay with gradient
@@ -1459,10 +1481,13 @@ private fun DocumentOverflowMenu(
     onCopy: (() -> Unit)?,
     onDelete: (() -> Unit)?,
     onRestore: (() -> Unit)?,
-    onHardDelete: (() -> Unit)?
+    onHardDelete: (() -> Unit)?,
+    overPreview: Boolean = false
 ) {
     IconButton(onClick = { onShowMenu(true) }, modifier = Modifier.size(48.dp)) {
-        Icon(Icons.Outlined.MoreVert, contentDescription = "More")
+        Icon(Icons.Outlined.MoreVert, contentDescription = "More",
+            modifier = if (overPreview) Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                CircleShape).padding(2.dp) else Modifier)
         DropdownMenu(expanded = showMenu, onDismissRequest = { onShowMenu(false) }) {
             if (isTrash) {
                 onRestore?.let { action ->

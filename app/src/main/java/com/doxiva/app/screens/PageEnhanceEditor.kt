@@ -97,6 +97,7 @@ import com.doxiva.core.model.ImageProcessingSettings
 import com.doxiva.core.model.NormalizedPoint
 import com.doxiva.core.ui.theme.DoxivaSpacing
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -125,6 +126,10 @@ fun PageEnhanceEditor(
     val redoStack = remember(page.id) { mutableStateListOf<ImageProcessingSettings>() }
 
     var isEditingCrop by androidx.compose.runtime.saveable.rememberSaveable(page.id) { mutableStateOf(initialCropMode) }
+    val cropScope = androidx.compose.runtime.rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var detecting by remember(page.id) { mutableStateOf(false) }
+    var fineAdjust by remember(page.id) { mutableStateOf(false) }
     var hasEditedCrop by androidx.compose.runtime.saveable.rememberSaveable(page.id) { mutableStateOf(false) }
     var splitCompare by remember { mutableStateOf(false) }
     var splitFraction by remember { mutableFloatStateOf(0.5f) }
@@ -164,7 +169,12 @@ fun PageEnhanceEditor(
     ) {
         val bytes = originalBytes ?: return@produceState
         value = withContext(Dispatchers.Default) {
-            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / inSampleSize > 3000) inSampleSize *= 2
+            }
             val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             if (decoded != null) {
                 val exifOrientation = runCatching {
@@ -330,12 +340,13 @@ fun PageEnhanceEditor(
                             )
                             val displayQuad = rotateQuadCW(settings.cropQuad, normRotation)
                             QuadCropOverlay(
+                                fineAdjust = fineAdjust,
                                 quad = displayQuad,
                                 bitmap = cropBmp,
                                 onQuadChange = { updatedDisplayQuad ->
                                     hasEditedCrop = true
                                     val unrotated = rotateQuadCW(updatedDisplayQuad, (360 - normRotation) % 360)
-                                    settings = settings.copy(cropQuad = unrotated)
+                                    updateSettings(settings.copy(cropQuad = unrotated))
                                 }
                             )
                         }
@@ -507,7 +518,7 @@ fun PageEnhanceEditor(
                 OutlinedButton(
                     onClick = {
                         isEditingCrop = !isEditingCrop
-                        if (isEditingCrop) splitCompare = false
+                        if (isEditingCrop) { splitCompare = false; showAdjustments = false }
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier.weight(1f).height(34.dp)
@@ -558,8 +569,31 @@ fun PageEnhanceEditor(
 
             Spacer(modifier = Modifier.height(DoxivaSpacing.sm))
 
-            // 7 Preset Thumbnails Strip
-            LazyRow(
+            // Reserve the image area for alignment until the crop is confirmed.
+            if (isEditingCrop) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(checked = fineAdjust, onCheckedChange = { fineAdjust = it })
+                    Text("Fine adjust · ¼×", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                    TextButton(enabled = !detecting && originalBytes != null, onClick = {
+                        val bytes = originalBytes ?: return@TextButton
+                        val before = settings
+                        detecting = true
+                        cropScope.launch {
+                            try {
+                                val result = imageProcessor.detectDocumentQuad(bytes)
+                                val quad = (result as? AppResult.Success)?.data
+                                if (quad == null || quad.isFullFrame()) {
+                                    android.widget.Toast.makeText(context, "Couldn’t find all edges. Adjust the corners manually.",
+                                        android.widget.Toast.LENGTH_SHORT).show()
+                                } else if (isEditingCrop && settings == before) {
+                                    hasEditedCrop = true
+                                    updateSettings(before.copy(cropQuad = quad))
+                                }
+                            } finally { detecting = false }
+                        }
+                    }) { Text(if (detecting) "Detecting…" else "Auto crop") }
+                }
+            } else LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.sm),
                 contentPadding = PaddingValues(vertical = 2.dp)
             ) {
@@ -820,6 +854,7 @@ private fun rotateQuadCW(q: DocumentQuad, degrees: Int): DocumentQuad =
 @Composable
 private fun QuadCropOverlay(
     quad: DocumentQuad,
+    fineAdjust: Boolean,
     bitmap: Bitmap,
     onQuadChange: (DocumentQuad) -> Unit
 ) {
@@ -840,7 +875,7 @@ private fun QuadCropOverlay(
     val primaryColor = MaterialTheme.colorScheme.primary
     val density = androidx.compose.ui.platform.LocalDensity.current
     val touchRadiusPx = with(density) { 52.dp.toPx() }
-    val loupeRadiusPx = with(density) { 54.dp.toPx() }
+    val loupeRadiusPx = with(density) { 66.dp.toPx() }
     val loupeMarginPx = with(density) { 14.dp.toPx() }
 
     fun computeFitRect(boxW: Float, boxH: Float, imgW: Int, imgH: Int): androidx.compose.ui.geometry.Rect {
@@ -864,7 +899,7 @@ private fun QuadCropOverlay(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { canvasSize = it }
-            .pointerInput(canvasSize) {
+            .pointerInput(canvasSize, fineAdjust, bitmap) {
                 if (canvasSize.width <= 0 || canvasSize.height <= 0) return@pointerInput
                 detectDragGestures(
                     onDragStart = { offset ->
@@ -928,8 +963,9 @@ private fun QuadCropOverlay(
                             latestBitmap.height
                         )
                         if (rect.width <= 0f || rect.height <= 0f) return@detectDragGestures
-                        val dx = dragAmount.x / rect.width
-                        val dy = dragAmount.y / rect.height
+                        val speed = if (fineAdjust) 0.25f else 1f
+                        val dx = speed * dragAmount.x / rect.width
+                        val dy = speed * dragAmount.y / rect.height
                         val q = localQuad
                         val minGap = 0.05f
                         localQuad = when (handle) {
@@ -1079,11 +1115,9 @@ private fun QuadCropOverlay(
             val loupeCenterY = loupeRadiusPx + loupeMarginPx
             val loupeCenter = Offset(loupeCenterX, loupeCenterY)
 
-            val zoom = 2.8f
-            val srcHalfW = (bitmap.width / (2f * zoom)).roundToInt().coerceAtLeast(16)
-            val srcHalfH = (bitmap.height / (2f * zoom)).roundToInt().coerceAtLeast(16)
-            // Keep loupe aspect-correct by picking a square patch in source pixel space
-            val patchRadius = minOf(srcHalfW, srcHalfH)
+            // Magnification is relative to the on-screen image, independent of source size.
+            val zoom = if (fineAdjust) 7f else 4f
+            val patchRadius = (loupeRadiusPx * bitmap.width / rect.width / zoom).roundToInt().coerceAtLeast(2)
             val patchSize = (patchRadius * 2).coerceAtLeast(1)
             val focusX = activeNorm.x * bitmap.width
             val focusY = activeNorm.y * bitmap.height

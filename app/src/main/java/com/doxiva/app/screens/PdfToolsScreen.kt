@@ -83,6 +83,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -618,7 +619,10 @@ fun PdfToolsScreen(
                     .fillMaxWidth()
                     .weight(1f)
                     .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
-                    .onSizeChanged { previewBoxSize = it },
+                    .onSizeChanged { previewBoxSize = it }
+                    .verticalPageDrag(currentPageIndex, pageCount, !placing && !isWorking) {
+                        currentPageIndex = it
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 if (previewBitmap != null) {
@@ -1440,4 +1444,23 @@ private fun sharePdfViaIntent(context: Context, pdfBytes: ByteArray, fileName: S
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(intent, "Share PDF"))
+}
+
+// Keep the PDF fixed while placing annotations. Outside placement, one drag
+// turns one page without rendering extra copies of the PDF.
+internal fun Modifier.verticalPageDrag(
+    index: Int, count: Int, enabled: Boolean = true, onPage: (Int) -> Unit
+): Modifier {
+    if (!enabled || count < 2) return this
+    return pointerInput(index, count) {
+        val threshold = 40.dp.toPx()
+        var distance = 0f
+        detectVerticalDragGestures(
+            onDragStart = { distance = 0f },
+            onDragEnd = {
+                if (distance <= -threshold && index < count - 1) onPage(index + 1)
+                if (distance >= threshold && index > 0) onPage(index - 1)
+            }
+        ) { _, delta -> distance += delta }
+    }
 }

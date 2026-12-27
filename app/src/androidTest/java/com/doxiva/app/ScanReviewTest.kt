@@ -17,6 +17,84 @@ import java.io.File
 class ScanReviewTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun captureCropsByDefaultAndHonoursOptOut() {
+        val app = ui.activity.application as DoxivaApplication
+        val session = ScanDraft(app.container, app.cacheDir)
+        val options = app.getSharedPreferences("capture-test", 0)
+        options.edit().clear().apply()
+        try {
+            val photo = File(session.directory, "capture.jpg")
+            val bitmap = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.DKGRAY)
+            android.graphics.Canvas(bitmap).drawRect(100f, 155f, 500f, 445f,
+                android.graphics.Paint().apply { color = android.graphics.Color.WHITE })
+            photo.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            bitmap.recycle()
+            val uri = Uri.fromFile(photo).toString()
+            ui.runOnIdle { session.capture(uri, options) }
+            ui.waitUntil(15000) { session.detecting.isEmpty() }
+            val page = session.manager.state.value.pages.single()
+            assertEquals(100f / 600, page.processingSettings.cropQuad.topLeft.x, 0.015f)
+            options.edit().putBoolean("automaticCrop", false).apply()
+            ui.runOnIdle { session.capture(uri, options, page.id) }
+            org.junit.Assert.assertTrue(session.manager.state.value.pages.single().processingSettings.cropQuad.isFullFrame())
+            options.edit().putBoolean("automaticCrop", true).apply()
+            ui.runOnIdle { session.capture(uri, options, page.id) }
+            ui.waitUntil(15000) { session.detecting.isEmpty() }
+            assertEquals(445f / 600, session.manager.state.value.pages.single().processingSettings.cropQuad.bottomRight.y, 0.015f)
+        } finally {
+            session.directory.deleteRecursively()
+            options.edit().clear().apply()
+        }
+    }
+
+    @Test fun preciseEdgeDragAndUndo() {
+        val app = ui.activity.application as DoxivaApplication
+        val page = File.createTempFile("manual_crop", ".jpg", app.cacheDir)
+        try {
+            val bitmap = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.DKGRAY)
+            android.graphics.Canvas(bitmap).drawRect(100f, 155f, 500f, 445f,
+                android.graphics.Paint().apply { color = android.graphics.Color.WHITE })
+            page.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            bitmap.recycle()
+            var applied: ImageProcessingSettings? = null
+            ui.setContent {
+                com.doxiva.app.screens.PageEnhanceEditor(
+                    page = CapturedPageDraft(sourceUri = Uri.fromFile(page).toString()),
+                    imageReader = app.container.imageSourceReader,
+                    imageProcessor = app.container.documentImageProcessor,
+                    onApplyToPage = { applied = it }, onApplyToAll = {}, onDismiss = {}
+                )
+            }
+            ui.waitUntil(15000) { ui.onAllNodesWithContentDescription("Crop preview").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(isToggleable()).performClick()
+            ui.onNodeWithContentDescription("Crop preview").performTouchInput {
+                val side = minOf(width, height).toFloat()
+                val start = center.copy(x = center.x - side / 2 + 2f)
+                swipe(start, start.copy(x = start.x + side * 0.24f), 500)
+            }
+            ui.onNodeWithText("Apply").performClick()
+            val quad = checkNotNull(applied).cropQuad
+            org.junit.Assert.assertTrue("Quarter speed: $quad", quad.topLeft.x in 0.025f..0.07f)
+            assertEquals(quad.topLeft.x, quad.bottomLeft.x, 0.001f)
+            ui.onNodeWithContentDescription("Undo").performClick()
+            ui.onNodeWithText("Apply").performClick()
+            org.junit.Assert.assertTrue(checkNotNull(applied).cropQuad.isFullFrame())
+            ui.onNodeWithText("Auto crop").performClick()
+            ui.waitUntil(15000) {
+                ui.onAllNodesWithContentDescription("Undo").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("Auto crop").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("Apply").performClick()
+            val detected = checkNotNull(applied).cropQuad
+            assertEquals(100f / 600, detected.topLeft.x, 0.015f)
+            assertEquals(445f / 600, detected.bottomRight.y, 0.015f)
+        } finally {
+            page.delete()
+        }
+    }
+
     @Test fun reviewAndReorderWithoutCameraPermission() {
         val app = ui.activity.application as DoxivaApplication
         val container = app.container

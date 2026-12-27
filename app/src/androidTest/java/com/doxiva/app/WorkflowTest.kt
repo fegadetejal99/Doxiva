@@ -58,10 +58,65 @@ class WorkflowTest {
         runBlocking { ids.forEach { services.documentStorageCoordinator.permanentlyDeleteDocument(it) } }
     }
 
+    @Test fun compactGrid() {
+        val services = container
+        val config = ui.activity.resources.configuration
+        org.junit.Assume.assumeTrue(config.screenWidthDp >= 316 && config.fontScale <= 1f)
+        val now = System.currentTimeMillis()
+        val folders = List(4) { UUID.randomUUID().toString() }
+        val names = List(4) { "Doc $it $token" }
+        try {
+            fun layout(label: String) {
+                ui.onNodeWithContentDescription("Docs layout").performClick()
+                ui.onNodeWithText(label).performClick()
+                ui.waitForIdle()
+            }
+            fun checkRow(row: List<String>) {
+                ui.waitUntil(5000) {
+                    val positions = row.map { ui.onAllNodesWithText(it).fetchSemanticsNodes().firstOrNull()?.boundsInRoot }
+                    positions.all { it != null } && positions.map { it?.top }.distinct().size == 1 &&
+                        positions.map { it?.left }.distinct().size == row.size
+                }
+            }
+            layout("4 columns")
+            names.forEach { seed(it) }
+            runBlocking {
+                folders.forEachIndexed { i, id ->
+                    check(services.folderRepository.save(com.doxiva.core.model.Folder(id = id,
+                        name = "Folder $i", createdAt = now, updatedAt = now)) is AppResult.Success)
+                }
+            }
+            waitFor("Folder 3")
+            checkRow(names)
+            val labels = List(4) { "Folder $it" }
+            checkRow(labels)
+            layout("2 columns")
+            checkRow(labels.take(2))
+            checkRow(labels.drop(2))
+            layout("Automatic grid")
+            checkRow(labels.take(3))
+            layout("List")
+            layout("3 columns")
+            ui.activityRule.scenario.recreate()
+            waitFor("Folder 2")
+            checkRow(labels.take(3))
+            ui.onAllNodesWithContentDescription("More")[0].performClick()
+            waitFor("Duplicate")
+        } finally {
+            runBlocking {
+                folders.forEach { services.documentManagementCoordinator.deleteFolderSafely(it) }
+                services.userPreferencesRepository.setViewDensity(com.doxiva.core.model.ViewDensity.COMPACT_LIST)
+            }
+        }
+    }
+
     @Test fun readerAndExport() {
         seed("Read $token")
         ui.onNodeWithText("Read $token").performClick()
         waitFor("Page 1 of 2")
+        ui.waitUntil(15000) { ui.onAllNodesWithContentDescription("Page 1").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("Page 1").performTouchInput { swipeUp() }
+        waitFor("Page 2 of 2")
         ui.onNodeWithText("Pages").performClick()
         waitFor("Select")
         ui.onNodeWithText("Read").performClick()
@@ -69,7 +124,8 @@ class WorkflowTest {
         waitFor("Preview & check file size")
         ui.onNodeWithText("Preview & check file size").performClick()
         waitFor("1 / 2")
-        ui.onNodeWithContentDescription("Next").performClick()
+        ui.waitUntil(15000) { ui.onAllNodesWithContentDescription("Export preview page 1").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("Export preview page 1").performTouchInput { swipeUp() }
         waitFor("2 / 2")
     }
 
@@ -120,6 +176,12 @@ class WorkflowTest {
         waitFor("Page 1 of 2")
         ui.onNodeWithText("PDF").performClick()
         waitFor("Save")
+        ui.waitUntil(15000) { ui.onAllNodesWithContentDescription("PDF page 1").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("PDF page 1").performTouchInput { swipeUp() }
+        waitFor("2 / 2")
+        ui.waitUntil(15000) { ui.onAllNodesWithContentDescription("PDF page 2").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("PDF page 2").performTouchInput { swipeDown() }
+        waitFor("1 / 2")
         ui.onNodeWithContentDescription("More tools").performClick()
         ui.onNodeWithText("Rotate Page").performClick()
         waitFor("Rotated page 1")

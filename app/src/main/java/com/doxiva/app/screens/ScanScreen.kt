@@ -140,12 +140,7 @@ internal fun ScanScreen(
     val state by sessionManager.state.collectAsStateWithLifecycle()
     val options = remember { context.getSharedPreferences("workflow", Context.MODE_PRIVATE) }
     val reviewCrops = options.getBoolean("reviewCrops", false)
-    val automaticCrop = options.getBoolean("automaticCrop", true)
-    val mode = com.doxiva.core.model.EnhancementMode.entries.firstOrNull {
-        it.name == options.getString("defaultFilter", null)
-    } ?: com.doxiva.core.model.EnhancementMode.AUTO_ENHANCE
     val detecting = session.detecting
-    fun detect(id: String) { if (automaticCrop) session.detect(id) }
     fun save(checkDuplicates: Boolean) {
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
         session.save("${options.getString("prefix", "Scan")} $stamp", targetFolderId,
@@ -272,7 +267,7 @@ internal fun ScanScreen(
                 } else if (allNew.isNotEmpty()) {
                     sessionManager.addPages(allNew)
                     step = CaptureStep.REVIEW
-                    imageDrafts.forEach { detect(it.id) }
+                    imageDrafts.forEach { session.detect(it.id, options) }
                     if (reviewCrops && imageDrafts.isNotEmpty()) {
                         reviewQueuePageIds = imageDrafts.map { it.id }
                         editingPageId = reviewQueuePageIds.first()
@@ -360,7 +355,9 @@ internal fun ScanScreen(
                         cameraError = cameraError,
                         isCapturing = isCapturing,
                         pageCount = state.pages.size,
-                        lastCapturedUri = state.pages.lastOrNull()?.sourceUri,
+                        lastPage = state.pages.lastOrNull()?.takeUnless { it.id in detecting },
+                        imageReader = imageReader,
+                        imageProcessor = imageProcessor,
                         isIdCardMode = isIdCardMode,
                         idCardStepLabel = if (idCardFrontFile == null) "Capture Front" else "Capture Back",
                         sessionCacheDir = sessionCacheDir,
@@ -405,20 +402,12 @@ internal fun ScanScreen(
                                 }
                                 return@CameraCaptureStep
                             }
-                            val uriString = Uri.fromFile(file).toString()
                             val targetRetake = retakingPageId
+                            session.capture(Uri.fromFile(file).toString(), options, targetRetake)
                             if (targetRetake != null) {
-                                sessionManager.replacePage(targetRetake, uriString)
-                                detect(targetRetake)
                                 retakingPageId = null
                                 step = CaptureStep.REVIEW
-                                editingPageId = targetRetake
-                            } else {
-                                val draft = CapturedPageDraft(sourceUri = uriString, extension = "jpg",
-                                    processingSettings = com.doxiva.core.model.ImageProcessingSettings(mode = mode))
-                                sessionManager.addPage(draft)
-                                detect(draft.id)
-                                // Stay on camera so users can capture all pages rapidly, then review/crop together.
+                                editingPageId = if (reviewCrops) targetRetake else null
                             }
                         },
                         onCaptureError = { message ->
@@ -443,7 +432,7 @@ internal fun ScanScreen(
                         pages = state.pages,
                         title = state.title,
                         isSaving = state.isSaving || isAppending,
-                        detecting = detecting.isNotEmpty(),
+                        detectingIds = detecting,
                         folderName = folderName,
                         onMove = sessionManager::movePage,
                         errorMessage = session.error ?: state.errorMessage,
@@ -724,7 +713,9 @@ private fun CameraCaptureStep(
     cameraError: String?,
     isCapturing: Boolean,
     pageCount: Int,
-    lastCapturedUri: String?,
+    lastPage: CapturedPageDraft?,
+    imageReader: ImageSourceReader,
+    imageProcessor: DocumentImageProcessor,
     isIdCardMode: Boolean,
     idCardStepLabel: String,
     sessionCacheDir: File,
@@ -979,16 +970,7 @@ private fun CameraCaptureStep(
 
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                     if (pageCount > 0 && !isIdCardMode) {
-                        val lastThumb by produceState<Bitmap?>(initialValue = null, lastCapturedUri) {
-                            val uriStr = lastCapturedUri ?: return@produceState
-                            value = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    val path = Uri.parse(uriStr).path ?: return@runCatching null
-                                    val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
-                                    BitmapFactory.decodeFile(path, opts)
-                                }.getOrNull()
-                            }
-                        }
+                        val lastThumb = scanPreview(lastPage, imageReader, imageProcessor, 200)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1009,11 +991,13 @@ private fun CameraCaptureStep(
                                         .background(Color.White.copy(alpha = 0.2f)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (lastThumb != null) {
+                                    if (lastThumb == null) {
+                                        CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                                    } else {
                                         Image(
-                                            bitmap = lastThumb!!.asImageBitmap(),
+                                            bitmap = lastThumb.asImageBitmap(),
                                             contentDescription = "Last captured page",
-                                            contentScale = ContentScale.Crop,
+                                            contentScale = ContentScale.Fit,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }
@@ -1096,7 +1080,7 @@ private fun ReviewPagesStep(
     onAddFromGallery: () -> Unit,
     onAddFromPdf: () -> Unit,
     reviewIds: List<String>,
-    detecting: Boolean,
+    detectingIds: List<String>,
     folderName: String,
     onMove: (Int, Int) -> Unit,
     onSave: (Boolean) -> Unit
@@ -1107,6 +1091,7 @@ private fun ReviewPagesStep(
     var showAddMenu by remember { mutableStateOf(false) }
 
     val safeIndex = selectedPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+    val detecting = detectingIds.isNotEmpty()
     val selectedPage = pages.getOrNull(safeIndex)
 
     LaunchedEffect(safeIndex) {
@@ -1122,7 +1107,7 @@ private fun ReviewPagesStep(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(pages.size) { i ->
-                        ReviewThumbnailTile(pages[i], i + 1, i == safeIndex) { selectedPageIndex = i; grid = false }
+                        ReviewThumbnailTile(pages[i], i + 1, i == safeIndex, imageReader, imageProcessor, pages[i].id in detectingIds) { selectedPageIndex = i; grid = false }
                     }
                 }
             },
@@ -1130,32 +1115,7 @@ private fun ReviewPagesStep(
         )
     }
 
-    val heroBitmap by produceState<Bitmap?>(
-        initialValue = null,
-        selectedPage?.id,
-        selectedPage?.sourceUri,
-        selectedPage?.processingSettings
-    ) {
-        val page = selectedPage ?: return@produceState
-        val bytesRes = imageReader.readOriginalBytes(page.sourceUri)
-        if (bytesRes !is AppResult.Success) {
-            value = null
-            return@produceState
-        }
-        value = withContext(Dispatchers.Default) {
-            if (!page.processingSettings.isIdentity) {
-                val processed = imageProcessor.processImage(bytesRes.data.bytes, page.processingSettings, maxDimensionPx = 1024)
-                if (processed is AppResult.Success) {
-                    BitmapFactory.decodeByteArray(processed.data.bytes, 0, processed.data.bytes.size)
-                } else {
-                    BitmapFactory.decodeByteArray(bytesRes.data.bytes, 0, bytesRes.data.bytes.size)
-                }
-            } else {
-                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                BitmapFactory.decodeByteArray(bytesRes.data.bytes, 0, bytesRes.data.bytes.size, opts)
-            }
-        }
-    }
+    val heroBitmap = scanPreview(selectedPage?.takeUnless { it.id in detectingIds }, imageReader, imageProcessor, 1024)
 
     Column(
         modifier = Modifier
@@ -1225,7 +1185,7 @@ private fun ReviewPagesStep(
         ) {
             if (heroBitmap != null) {
                 Image(
-                    bitmap = heroBitmap!!.asImageBitmap(),
+                    bitmap = heroBitmap.asImageBitmap(),
                     contentDescription = "Page ${safeIndex + 1}",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
@@ -1367,6 +1327,9 @@ private fun ReviewPagesStep(
                     page = page,
                     pageNumber = index + 1,
                     selected = index == safeIndex,
+                    imageReader = imageReader,
+                    imageProcessor = imageProcessor,
+                    pending = page.id in detectingIds,
                     onClick = { selectedPageIndex = index }
                 )
             }
@@ -1495,12 +1458,12 @@ private fun ReviewThumbnailTile(
     page: CapturedPageDraft,
     pageNumber: Int,
     selected: Boolean,
+    imageReader: ImageSourceReader,
+    imageProcessor: DocumentImageProcessor,
+    pending: Boolean,
     onClick: () -> Unit
 ) {
-    val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = null, page.sourceUri) {
-        value = loadDownsampledBitmap(context, page.sourceUri, maxDim = 200)
-    }
+    val bitmap = scanPreview(page.takeUnless { pending }, imageReader, imageProcessor, 200)
 
     Box(
         modifier = Modifier
@@ -1518,9 +1481,9 @@ private fun ReviewThumbnailTile(
     ) {
         if (bitmap != null) {
             Image(
-                bitmap = bitmap!!.asImageBitmap(),
+                bitmap = bitmap.asImageBitmap(),
                 contentDescription = "Page $pageNumber",
-                contentScale = ContentScale.Crop,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -1540,32 +1503,35 @@ private fun ReviewThumbnailTile(
     }
 }
 
-private suspend fun loadDownsampledBitmap(
-    context: Context,
-    sourceUri: String,
+// Bound concurrent full JPEG reads when reviewing a grid of high-resolution captures.
+private val previewSlots = kotlinx.coroutines.sync.Semaphore(2)
+
+// Use the same EXIF orientation, crop and enhancement as the saved page.
+@Composable
+private fun scanPreview(
+    page: CapturedPageDraft?,
+    reader: ImageSourceReader,
+    processor: DocumentImageProcessor,
     maxDim: Int
-): Bitmap? = withContext(Dispatchers.IO) {
-    runCatching {
-        val uri = Uri.parse(sourceUri)
-        val openStream: () -> java.io.InputStream? = {
-            if (uri.scheme == "file" || uri.scheme == null) {
-                File(uri.path ?: sourceUri).takeIf { it.exists() }?.inputStream()
-            } else {
-                context.contentResolver.openInputStream(uri)
+): Bitmap? {
+    if (page == null) return null
+    val preview by produceState<Bitmap?>(null, page.sourceUri, page.processingSettings, maxDim) {
+        value = null
+        previewSlots.acquire()
+        try {
+            val original = reader.readOriginalBytes(page.sourceUri)
+            if (original !is AppResult.Success) return@produceState
+            val image = processor.processImage(original.data.bytes, page.processingSettings, maxDimensionPx = maxDim)
+            if (image is AppResult.Success) {
+                value = withContext(Dispatchers.Default) {
+                    BitmapFactory.decodeByteArray(image.data.bytes, 0, image.data.bytes.size)
+                }
             }
+        } finally {
+            previewSlots.release()
         }
-
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openStream()?.use { BitmapFactory.decodeStream(it, null, bounds) }
-
-        var sampleSize = 1
-        while (bounds.outWidth / sampleSize > maxDim * 2 || bounds.outHeight / sampleSize > maxDim * 2) {
-            sampleSize *= 2
-        }
-
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        openStream()?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
-    }.getOrNull()
+    }
+    return preview
 }
 
 private fun detectLiveQuadFromImageProxy(image: ImageProxy): DocumentQuad? {
@@ -1868,8 +1834,12 @@ private fun computeIdCardGuideQuad(file: File): DocumentQuad {
     BitmapFactory.decodeFile(file.absolutePath, opts)
     val rawW = opts.outWidth.coerceAtLeast(1)
     val rawH = opts.outHeight.coerceAtLeast(1)
-    val w = rawW.toFloat()
-    val h = rawH.toFloat()
+    val rotation = runCatching {
+        androidx.exifinterface.media.ExifInterface(file).rotationDegrees
+    }.getOrDefault(0)
+    val sideways = rotation == 90 || rotation == 270
+    val w = if (sideways) rawH.toFloat() else rawW.toFloat()
+    val h = if (sideways) rawW.toFloat() else rawH.toFloat()
 
     // Camera overlay displays a centered card guide filling ~86% of the width (+ tiny safety margin).
     val boxW = 0.90f
@@ -1907,9 +1877,12 @@ private suspend fun detectIdCardQuadInGuide(
     if (bounds.outWidth < 32 || bounds.outHeight < 32) return@withContext null
 
     var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 800) sample *= 2
-    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-        ?: return@withContext null
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
+    val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    val rotation = runCatching {
+        androidx.exifinterface.media.ExifInterface(bytes.inputStream()).rotationDegrees
+    }.getOrDefault(0)
+    val decoded = rotateBitmapIfNeeded(raw, rotation) ?: return@withContext null
 
     try {
         val x0 = (guideQuad.topLeft.x * decoded.width).toInt().coerceIn(0, decoded.width - 1)

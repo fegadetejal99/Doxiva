@@ -21,7 +21,7 @@ Doxiva is a modern, local-first Android document scanning and management applica
   - **Doxiva** home screen with nested **Folders** directly inside `Docs`, edge-to-edge A4-style thumbnails, Grid/List toggle, Trash/recovery + Empty Trash, Favorites, and SHA-256 duplicate detection.
   - Choose a destination from the nested folder list, search larger collections, or create a folder. Choose **Docs** to save at the root.
   - Long-press documents to delete, share, move, copy or merge. Review the selection count across folders. Drag to reorder in Merge and tap thumbnails to inspect pages. Originals stay in place unless you choose Trash.
-  - Swipe between saved pages or switch to continuous scrolling. Use **Pages → Select** to rotate, extract or remove several pages.
+  - Scroll vertically through saved pages or choose Horizontal paging from the menu. Use **Pages → Select** to rotate, extract or remove several pages.
   - Tap **+** for scans, imports and new folders. Use Recent, Favorites and the sort menu for quick access.
   - Inline **Docs** filter bar searching live across folder names, title, category, document type, custom tags, custom metadata fields, issuer, recipient, and reference numbers.
   - Expiry/renewal reminders via WorkManager.

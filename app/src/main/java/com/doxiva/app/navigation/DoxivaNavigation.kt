@@ -477,7 +477,26 @@ internal class ScanDraft(container: AppContainer, cache: java.io.File) : android
     val detecting = androidx.compose.runtime.mutableStateListOf<String>()
     private val detectionSlots = kotlinx.coroutines.sync.Semaphore(2)
     val needsReview = androidx.compose.runtime.mutableStateListOf<String>()
-    fun detect(id: String) {
+    fun capture(uri: String, options: android.content.SharedPreferences, retake: String? = null) {
+        val mode = com.doxiva.core.model.EnhancementMode.entries.firstOrNull {
+            it.name == options.getString("defaultFilter", null)
+        } ?: com.doxiva.core.model.EnhancementMode.AUTO_ENHANCE
+        val settings = com.doxiva.core.model.ImageProcessingSettings(mode = mode)
+        if (retake != null) {
+            manager.replacePage(retake, uri)
+            manager.updatePageProcessing(retake, settings)
+            detect(retake, options)
+        } else {
+            val draft = com.doxiva.core.data.scan.CapturedPageDraft(sourceUri = uri, processingSettings = settings)
+            manager.addPage(draft)
+            detect(draft.id, options)
+        }
+    }
+
+    fun detect(id: String, options: android.content.SharedPreferences) {
+        needsReview.remove(id)
+        if (!options.getBoolean("automaticCrop", true)) return
+        val source = manager.state.value.pages.firstOrNull { it.id == id }?.sourceUri ?: return
         detecting.add(id)
         viewModelScope.launch {
             try {
@@ -485,7 +504,7 @@ internal class ScanDraft(container: AppContainer, cache: java.io.File) : android
                 try {
                     manager.autoDetectBoundaries(id)
                     val page = manager.state.value.pages.firstOrNull { it.id == id }
-                    if (page?.processingSettings?.cropQuad?.isFullFrame() == true) needsReview.add(id)
+                    if (page != null && page.sourceUri == source && page.processingSettings.cropQuad.isFullFrame()) needsReview.add(id)
                 } finally { detectionSlots.release() }
             } finally { detecting.remove(id) }
         }

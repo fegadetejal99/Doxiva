@@ -192,7 +192,7 @@ fun DocumentDetailScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var currentPageIndex by rememberSaveable { mutableIntStateOf(0) }
     var isGridPages by rememberSaveable { mutableStateOf(false) }
-    var continuous by rememberSaveable { mutableStateOf(false) }
+    var continuous by rememberSaveable { mutableStateOf(true) }
     var selectPages by remember { mutableStateOf(false) }
     var confirmPages by remember { mutableStateOf<Set<String>?>(null) }
     var fullScreenPageIndex by remember { mutableStateOf<Int?>(null) }
@@ -300,7 +300,7 @@ fun DocumentDetailScreen(
     val dateFormat = remember { SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.US) }
 
     // Page selection back handler (higher priority)
-    BackHandler(enabled = isGridPages || continuous) { isGridPages = false; continuous = false }
+    BackHandler(enabled = isGridPages) { isGridPages = false }
     BackHandler(enabled = isPageSelectionMode) {
         selectPages = false
         selectedPageIds = emptySet()
@@ -422,7 +422,7 @@ fun DocumentDetailScreen(
                         }
                     },
                     navigationIcon = {
-                        IconButton(onClick = { if (isGridPages || continuous) { isGridPages = false; continuous = false } else onBack() }) {
+                        IconButton(onClick = { if (isGridPages) { isGridPages = false } else onBack() }) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                         }
                     },
@@ -448,7 +448,7 @@ fun DocumentDetailScreen(
                                     expanded = showOverflowMenu,
                                     onDismissRequest = { showOverflowMenu = false }
                                 ) {
-                                    DropdownMenuItem(text = { Text(if (continuous) "Swipe pages" else "Continuous scroll") },
+                                    DropdownMenuItem(text = { Text(if (continuous) "Horizontal paging" else "Vertical scrolling") },
                                         onClick = { showOverflowMenu = false; isGridPages = false; continuous = !continuous })
                                     DropdownMenuItem(text = { Text("Move to folder") },
                                         onClick = { showOverflowMenu = false; showMoveDialog = true })
@@ -555,7 +555,7 @@ fun DocumentDetailScreen(
                         CompactQuickActionButton(
                             icon = if (isGridPages) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
                             label = if (isGridPages) "Read" else "Pages",
-                            onClick = { continuous = false; isGridPages = !isGridPages },
+                            onClick = { isGridPages = !isGridPages },
                             modifier = Modifier.weight(1f)
                         )
                         CompactQuickActionButton(
@@ -778,9 +778,8 @@ fun DocumentDetailScreen(
                                     selectedPageIds + page.id
                                 }
                             } else if (draggingPageId == null) {
-                                // Normal mode: tap opens fullscreen viewer
+                                // Read from the selected page in the current reading mode
                                 currentPageIndex = idx
-                                continuous = false
                                 isGridPages = false
                             }
                         },
@@ -867,8 +866,21 @@ fun DocumentDetailScreen(
             val listState = rememberLazyListState(
                 initialFirstVisibleItemIndex = currentPageIndex.coerceIn(0, pages.lastIndex)
             )
-            LaunchedEffect(listState.firstVisibleItemIndex) {
-                currentPageIndex = listState.firstVisibleItemIndex
+            // Target the most visible page for Edit and Share, even when the previous
+            // page still has a few pixels on screen.
+            LaunchedEffect(listState, fullScreenPageIndex, pages.size) {
+                if (fullScreenPageIndex != null) return@LaunchedEffect
+                val target = currentPageIndex.coerceIn(pages.indices)
+                if (listState.layoutInfo.visibleItemsInfo.none { it.index == target }) {
+                    listState.scrollToItem(target)
+                }
+                androidx.compose.runtime.snapshotFlow {
+                    val layout = listState.layoutInfo
+                    layout.visibleItemsInfo.maxByOrNull {
+                        minOf(it.offset + it.size, layout.viewportEndOffset) -
+                            maxOf(it.offset, layout.viewportStartOffset)
+                    }?.index
+                }.collect { index -> if (index != null) currentPageIndex = index }
             }
             Box(
                 modifier = Modifier
@@ -911,7 +923,7 @@ fun DocumentDetailScreen(
                             .padding(bottom = 12.dp)
                     ) {
                         Text(
-                            text = "${listState.firstVisibleItemIndex + 1} / ${pages.size}",
+                            text = "Page ${currentPageIndex + 1} of ${pages.size}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -927,6 +939,7 @@ fun DocumentDetailScreen(
         FullScreenPageViewer(
             documentTitle = currentDoc.title,
             pages = pages,
+            vertical = continuous,
             initialPageIndex = fsIndex.coerceIn(0, pages.lastIndex),
             previewVersion = previewVersion,
             isRotating = isRotatingPage,
@@ -1773,6 +1786,7 @@ internal fun FullScreenPageViewer(
     previewVersion: Int = 0,
     isRotating: Boolean = false,
     storageAdapter: StorageAdapter,
+    vertical: Boolean = true,
     readOnly: Boolean = false,
     onPageChanged: (Int) -> Unit = {},
     onCropEnhance: (DocumentPage) -> Unit = {},
@@ -1808,11 +1822,7 @@ internal fun FullScreenPageViewer(
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            HorizontalPager(
-                state = pagerState,
-                userScrollEnabled = !isCurrentZoomed,
-                modifier = Modifier.fillMaxSize()
-            ) { pageIdx ->
+            val pageContent: @Composable (Int) -> Unit = { pageIdx ->
                 val page = pages[pageIdx]
                 FullScreenZoomablePage(
                     page = page,
@@ -1825,6 +1835,16 @@ internal fun FullScreenPageViewer(
                     },
                     onSingleTap = { showChrome = !showChrome }
                 )
+            }
+
+            if (vertical) {
+                androidx.compose.foundation.pager.VerticalPager(
+                    state = pagerState, userScrollEnabled = !isCurrentZoomed, modifier = Modifier.fillMaxSize()
+                ) { pageContent(it) }
+            } else {
+                HorizontalPager(
+                    state = pagerState, userScrollEnabled = !isCurrentZoomed, modifier = Modifier.fillMaxSize()
+                ) { pageContent(it) }
             }
 
             AnimatedVisibility(

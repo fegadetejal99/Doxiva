@@ -192,7 +192,7 @@ class ScanSessionManager(
             if (quadResult is AppResult.Success) {
                 val latest = _state.value.pages.firstOrNull { it.id == pageId } ?: return
                 // Never overwrite a crop quad that the user already adjusted manually.
-                if (latest.processingSettings.cropQuad.isFullFrame()) {
+                if (latest.sourceUri == draft.sourceUri && latest.processingSettings.cropQuad.isFullFrame()) {
                     updatePageProcessing(
                         pageId,
                         latest.processingSettings.copy(cropQuad = quadResult.data)

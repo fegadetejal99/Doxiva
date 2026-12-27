@@ -29,7 +29,7 @@ private data class ImageCharacteristics(
     val p10Luma: Float,
     val p90Luma: Float,
     val illuminationUnevenness: Float,
-    val warmTintRatio: Float
+    val paperFraction: Float
 )
 
 /**
@@ -49,7 +49,7 @@ class AndroidDocumentImageProcessor(
                 return@withContext AppResult.Error(AppError.Validation("Empty image data"))
             }
             runCatching {
-                val bitmap = decodeBoundedBitmap(imageBytes, maxDim = 320)
+                val bitmap = decodeBoundedBitmap(imageBytes, maxDim = 1024)
                     ?: return@withContext AppResult.Error(AppError.Validation("Unable to decode image"))
                 try {
                     detectQuadFromBitmap(bitmap)
@@ -207,18 +207,19 @@ class AndroidDocumentImageProcessor(
 
     private fun resolveAutoSettings(bitmap: Bitmap, base: ImageProcessingSettings): ImageProcessingSettings {
         val stats = analyzeImage(bitmap)
+        val paper = stats.paperFraction >= 0.55f && stats.p90Luma >= 165f
         val isDark = stats.meanLuma < 105f
         val isLowContrast = (stats.p90Luma - stats.p10Luma) < 90f
         val isBright = stats.p90Luma > 215f
 
         val autoExposure = if (base.exposure != 0f) base.exposure else if (isDark) 0.16f else 0f
         val autoContrast = if (base.contrast != 1f) base.contrast else if (isLowContrast) 1.16f else 1.07f
-        val autoHighlights = if (base.highlights != 0f) base.highlights else if (isBright) -0.14f else -0.05f
+        val autoHighlights = if (base.highlights != 0f) base.highlights else if (paper) 0f else if (isBright) -0.14f else -0.05f
         // Apply shadow lift proportionally to measured unevenness so well-lit pages aren't blown out.
         val autoShadows = if (base.shadows != 0f) base.shadows else {
             (0.12f + stats.illuminationUnevenness * 0.42f).coerceIn(0.12f, 0.52f)
         }
-        val autoWhitening = if (base.backgroundWhitening != 0f) base.backgroundWhitening else {
+        val autoWhitening = if (base.backgroundWhitening != 0f) base.backgroundWhitening else if (paper) 0.78f else {
             (0.08f + stats.illuminationUnevenness * 0.22f).coerceIn(0.08f, 0.28f)
         }
         val autoSaturation = if (base.saturation != 1f) base.saturation else 1.08f
@@ -227,6 +228,7 @@ class AndroidDocumentImageProcessor(
         val autoNoise = if (base.noiseReduction != 0f) base.noiseReduction else if (isDark) 0.12f else 0f
 
         return base.copy(
+            mode = if (paper) EnhancementMode.CLEAN_DOCUMENT else base.mode,
             exposure = autoExposure,
             contrast = autoContrast,
             highlights = autoHighlights,
@@ -243,12 +245,11 @@ class AndroidDocumentImageProcessor(
         val sample = Bitmap.createScaledBitmap(bitmap, 64, 64, true)
         val pixels = IntArray(64 * 64)
         sample.getPixels(pixels, 0, 64, 0, 0, 64, 64)
-        sample.recycle()
+        if (sample !== bitmap) sample.recycle()
 
         val hist = IntArray(256)
         var sumLuma = 0L
-        var sumR = 0L
-        var sumB = 0L
+        var paperPixels = 0
 
         // 4x4 grid block averages to measure uneven illumination
         val blockSum = LongArray(16)
@@ -265,8 +266,7 @@ class AndroidDocumentImageProcessor(
                 val luma = ((r * 77 + g * 150 + b * 29) shr 8).coerceIn(0, 255)
                 hist[luma]++
                 sumLuma += luma
-                sumR += r
-                sumB += b
+                if (minOf(r, g, b) >= 130 && maxOf(r, g, b) - minOf(r, g, b) < 44) paperPixels++
                 val bIdx = by * 4 + bx
                 blockSum[bIdx] += luma.toLong()
                 blockCount[bIdx]++
@@ -281,14 +281,14 @@ class AndroidDocumentImageProcessor(
         val minBlock = blockMeans.minOrNull() ?: 128f
         val maxBlock = blockMeans.maxOrNull() ?: 128f
         val unevenness = ((maxBlock - minBlock) / 180f).coerceIn(0f, 1f)
-        val warmRatio = sumR.toFloat() / max(1L, sumB).toFloat()
+
 
         return ImageCharacteristics(
             meanLuma = sumLuma / total,
             p10Luma = p10.toFloat(),
             p90Luma = p90.toFloat(),
             illuminationUnevenness = unevenness,
-            warmTintRatio = warmRatio
+            paperFraction = paperPixels / total
         )
     }
 
@@ -563,20 +563,15 @@ class AndroidDocumentImageProcessor(
         val w = source.width.toFloat()
         val h = source.height.toFloat()
 
-        // Slight inward inset toward the quad centroid prevents sub-pixel background slivers
-        // caused by rounded card corners, slight lens distortion, or thumb placement on edges.
-        val cx = (quad.topLeft.x + quad.topRight.x + quad.bottomRight.x + quad.bottomLeft.x) * 0.25f
-        val cy = (quad.topLeft.y + quad.topRight.y + quad.bottomRight.y + quad.bottomLeft.y) * 0.25f
-        fun inset(px: Float, py: Float): Pair<Float, Float> {
-            val ix = px + (cx - px) * CROP_INSET_FRACTION
-            val iy = py + (cy - py) * CROP_INSET_FRACTION
-            return Pair((ix.coerceIn(0f, 1f)) * w, (iy.coerceIn(0f, 1f)) * h)
-        }
-
-        val (tlX, tlY) = inset(quad.topLeft.x, quad.topLeft.y)
-        val (trX, trY) = inset(quad.topRight.x, quad.topRight.y)
-        val (brX, brY) = inset(quad.bottomRight.x, quad.bottomRight.y)
-        val (blX, blY) = inset(quad.bottomLeft.x, quad.bottomLeft.y)
+        // Warp exactly the visible selection, including manual edits at the image border.
+        val tlX = quad.topLeft.x * w
+        val tlY = quad.topLeft.y * h
+        val trX = quad.topRight.x * w
+        val trY = quad.topRight.y * h
+        val brX = quad.bottomRight.x * w
+        val brY = quad.bottomRight.y * h
+        val blX = quad.bottomLeft.x * w
+        val blY = quad.bottomLeft.y * h
 
         val topWidth = hypot(trX - tlX, trY - tlY)
         val bottomWidth = hypot(brX - blX, brY - blY)
@@ -631,6 +626,5 @@ class AndroidDocumentImageProcessor(
         private const val MAX_EXPORT_DIMENSION_PX = 3000
         private const val MAX_DECODE_FOR_CROP_PX = 4096
         private const val EXPORT_JPEG_QUALITY = 95
-        private const val CROP_INSET_FRACTION = 0.012f
     }
 }

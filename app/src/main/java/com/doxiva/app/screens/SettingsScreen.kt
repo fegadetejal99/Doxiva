@@ -940,7 +940,7 @@ private fun SettingsSection(
 @Composable
 private fun WorkflowOptions(prefs: android.content.SharedPreferences, scanning: Boolean) {
     if (scanning) {
-        listOf("automaticCrop" to "Detect page edges automatically", "reviewCrops" to "Review every crop").forEach { (key, label) ->
+        listOf("automaticCrop" to "Auto crop after capture", "reviewCrops" to "Review every crop").forEach { (key, label) ->
             var checked by remember(key) { mutableStateOf(prefs.getBoolean(key, key == "automaticCrop")) }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f))

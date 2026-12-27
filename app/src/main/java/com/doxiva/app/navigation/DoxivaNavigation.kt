@@ -13,6 +13,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -26,6 +27,7 @@ import com.doxiva.core.common.AppResult
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -47,7 +49,8 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewModelScope
 import androidx.navigation.navArgument
 import com.doxiva.app.AppContainer
 import com.doxiva.app.screens.DocumentDetailScreen
@@ -93,24 +96,27 @@ private data class TopLevelDestination(
 
 private val topLevelDestinations = listOf(
     TopLevelDestination(DoxivaRoute.DOCUMENTS, "Docs", Icons.Outlined.Description),
-    TopLevelDestination(DoxivaRoute.SCAN, "Scan", Icons.Outlined.CameraAlt)
+    TopLevelDestination(DoxivaRoute.SCAN, "Scan", Icons.Outlined.CameraAlt),
+    TopLevelDestination(DoxivaRoute.PDF_TOOLS, "Tools", Icons.Outlined.PictureAsPdf)
 )
 
 @Composable
 fun DoxivaAppShell(
+    navController: androidx.navigation.NavHostController,
     container: AppContainer,
     incomingShareUris: List<Uri> = emptyList(),
     onIncomingShareHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var scanFolder by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var selectingDocuments by remember { mutableStateOf(false) }
     var isImporting by remember { mutableStateOf(false) }
 
-    val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val showTopLevelNav = topLevelDestinations.any { dest ->
-        dest.route != DoxivaRoute.SCAN &&
+        dest.route == DoxivaRoute.DOCUMENTS &&
             currentDestination?.hierarchy?.any { it.route == dest.route } == true
     }
     val useNavigationRail = LocalConfiguration.current.screenWidthDp >= 600
@@ -184,7 +190,7 @@ fun DoxivaAppShell(
 
     Scaffold(
         bottomBar = {
-            if (showTopLevelNav && !useNavigationRail) {
+            if (showTopLevelNav && !useNavigationRail && !selectingDocuments) {
                 NavigationBar {
                     topLevelDestinations.forEach { destination ->
                         val selected = currentDestination?.hierarchy?.any {
@@ -194,7 +200,9 @@ fun DoxivaAppShell(
                             selected = selected,
                             onClick = {
                                 if (destination.route == DoxivaRoute.SCAN) {
-                                    navController.navigate(DoxivaRoute.scan(null))
+                                    navController.navigate(DoxivaRoute.scan(scanFolder))
+                                } else if (destination.route == DoxivaRoute.PDF_TOOLS) {
+                                    navController.navigate(DoxivaRoute.pdfTools())
                                 } else {
                                     navigateTopLevel(destination.route)
                                 }
@@ -234,7 +242,9 @@ fun DoxivaAppShell(
                             selected = selected,
                             onClick = {
                                 if (destination.route == DoxivaRoute.SCAN) {
-                                    navController.navigate(DoxivaRoute.scan(null))
+                                    navController.navigate(DoxivaRoute.scan(scanFolder))
+                                } else if (destination.route == DoxivaRoute.PDF_TOOLS) {
+                                    navController.navigate(DoxivaRoute.pdfTools())
                                 } else {
                                     navigateTopLevel(destination.route)
                                 }
@@ -310,73 +320,46 @@ fun DoxivaAppShell(
                 val appendDocId = rawAppendId
                     ?.takeIf { it.isNotBlank() && it != "{appendDocId}" }
                     ?.let { Uri.decode(it) }
-                val sessionManager = remember(container) { container.createScanSessionManager() }
+                val draft = viewModel<ScanDraft> { ScanDraft(container, context.cacheDir) }
+                val sessionManager = draft.manager
+                val folders by container.folderRepository.observeAll().collectAsState(initial = emptyList())
                 ScanScreen(
+                    folderName = folders.find { it.id == targetFolderId }?.name ?: "Docs",
                     sessionManager = sessionManager,
+                    session = draft,
+                    sessionCacheDir = draft.directory,
                     imageReader = container.imageSourceReader,
                     imageProcessor = container.documentImageProcessor,
                     pdfPageImporter = container.pdfPageImporter,
                     targetFolderId = targetFolderId,
                     appendMode = appendDocId != null,
                     onAppendPages = if (appendDocId != null) {
-                        { drafts ->
-                            val docRes = container.documentRepository.getById(appendDocId)
-                            val existingPagesRes = container.documentPageRepository.getByDocument(appendDocId)
-                            if (docRes is AppResult.Success && docRes.data != null && existingPagesRes is AppResult.Success) {
-                                val doc = docRes.data!!
-                                var nextOrder = (existingPagesRes.data.maxOfOrNull { it.pageOrder } ?: 0) + 1
-                                var added = 0
-                                for (draft in drafts) {
-                                    val payloadRes = container.imageSourceReader.readOriginalBytes(draft.sourceUri)
-                                    if (payloadRes is AppResult.Success) {
-                                        val payload = payloadRes.data
-                                        val procResult = if (!draft.processingSettings.isIdentity) {
-                                            container.documentImageProcessor.processImage(
-                                                payload.bytes,
-                                                draft.processingSettings
-                                            ) as? AppResult.Success
-                                        } else null
-                                        val savedPage = container.documentStorageCoordinator.savePageOriginal(
-                                            documentId = appendDocId,
-                                            pageId = draft.id,
-                                            pageOrder = nextOrder++,
-                                            imageBytes = payload.bytes,
-                                            extension = payload.extension,
-                                            widthPx = procResult?.data?.widthPx ?: payload.widthPx,
-                                            heightPx = procResult?.data?.heightPx ?: payload.heightPx,
-                                            processedBytes = procResult?.data?.bytes,
-                                            processingSettings = draft.processingSettings
-                                        )
-                                        if (savedPage is AppResult.Success) added++
-                                    }
-                                }
-                                if (added == 0) {
-                                    AppResult.Error(com.doxiva.core.common.AppError.Storage("Failed to add pages"))
-                                } else {
-                                    container.documentRepository.save(
-                                        doc.copy(
-                                            pageCount = existingPagesRes.data.size + added,
-                                            updatedAt = System.currentTimeMillis()
-                                        )
-                                    )
-                                    AppResult.Success(Unit)
-                                }
-                            } else {
-                                AppResult.Error(com.doxiva.core.common.AppError.NotFound("Document not found"))
-                            }
-                        }
+                        { drafts -> container.documentManagementCoordinator.appendScans(appendDocId, drafts,
+                            container.imageSourceReader, container.documentImageProcessor) }
                     } else null,
                     onClose = { navController.popBackStack() },
-                    onSaved = {
+                    onSaved = { id, share ->
                         navController.popBackStack()
-                        if (appendDocId == null) {
-                            navigateTopLevel(DoxivaRoute.DOCUMENTS)
+                        if (id != null) {
+                            navController.navigate(DoxivaRoute.documentDetail(id))
+                            if (share) scope.launch {
+                                val doc = container.documentRepository.getById(id)
+                                val result = runCatching {
+                                    if (doc is AppResult.Success) com.doxiva.app.screens.shareDocuments(
+                                        context, listOf(doc.data), container.documentExportService, container.userPreferencesRepository
+                                    ) else doc
+                                }.getOrNull()
+                                if (result !is AppResult.Success) Toast.makeText(context,
+                                    "Document saved. Could not open the share menu.", Toast.LENGTH_LONG).show()
+                            }
                         }
                     }
                 )
             }
             composable(DoxivaRoute.DOCUMENTS) {
                 DocumentsScreen(
+                    onFolderChanged = { scanFolder = it },
+                    onSelectionChange = { selectingDocuments = it },
                     documentRepository = container.documentRepository,
                     pageRepository = container.documentPageRepository,
                     storageAdapter = container.storageAdapter,
@@ -414,7 +397,8 @@ fun DoxivaAppShell(
                     imageProcessor = container.documentImageProcessor,
                     onBack = { navController.popBackStack() },
                     onOpenPdfTools = { id -> navController.navigate(DoxivaRoute.pdfTools(id)) },
-                    onAddPages = { id -> navController.navigate(DoxivaRoute.scan(appendDocId = id)) }
+                    onAddPages = { id -> navController.navigate(DoxivaRoute.scan(appendDocId = id)) },
+                    onOpenDocumentDetail = { docId2 -> navController.navigate(DoxivaRoute.documentDetail(docId2)) }
                 )
             }
             composable(
@@ -434,6 +418,24 @@ fun DoxivaAppShell(
                     pageRepository = container.documentPageRepository,
                     storageAdapter = container.storageAdapter,
                     pdfService = container.pdfService,
+                    saveToDocs = { bytes, name ->
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            val temp = java.io.File.createTempFile("studio_", ".pdf", context.cacheDir)
+                            try {
+                                temp.writeBytes(bytes)
+                                val copy = IncomingShareHelper.importUrisAsDocument(
+                                    context, container, listOf(Uri.fromFile(temp)), scanFolder,
+                                    titleOverride = name.removeSuffix(".pdf") + " (Copy)"
+                                )
+                                when (copy) {
+                                    is AppResult.Error -> copy
+                                    is AppResult.Success -> AppResult.Success(copy.data.id)
+                                }
+                            } catch (e: java.io.IOException) {
+                                AppResult.Error(com.doxiva.core.common.AppError.Storage("Could not create PDF copy", e))
+                            } finally { temp.delete() }
+                        }
+                    },
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -460,5 +462,85 @@ fun DoxivaAppShell(
             }
         }
         }
+    }
+}
+
+internal class ScanDraft(container: AppContainer, cache: java.io.File) : androidx.lifecycle.ViewModel() {
+    val manager = container.createScanSessionManager()
+    val idCardDraft = mutableStateOf<com.doxiva.core.data.scan.CapturedPageDraft?>(null)
+    var saving by mutableStateOf(false)
+        private set
+    var completed by mutableStateOf<Pair<String?, Boolean>?>(null)
+    var error by mutableStateOf<String?>(null)
+    var duplicates by mutableStateOf<List<String>?>(null)
+    var share by mutableStateOf(false)
+    val detecting = androidx.compose.runtime.mutableStateListOf<String>()
+    private val detectionSlots = kotlinx.coroutines.sync.Semaphore(2)
+    val needsReview = androidx.compose.runtime.mutableStateListOf<String>()
+    fun capture(uri: String, options: android.content.SharedPreferences, retake: String? = null) {
+        val mode = com.doxiva.core.model.EnhancementMode.entries.firstOrNull {
+            it.name == options.getString("defaultFilter", null)
+        } ?: com.doxiva.core.model.EnhancementMode.AUTO_ENHANCE
+        val settings = com.doxiva.core.model.ImageProcessingSettings(mode = mode)
+        if (retake != null) {
+            manager.replacePage(retake, uri)
+            manager.updatePageProcessing(retake, settings)
+            detect(retake, options)
+        } else {
+            val draft = com.doxiva.core.data.scan.CapturedPageDraft(sourceUri = uri, processingSettings = settings)
+            manager.addPage(draft)
+            detect(draft.id, options)
+        }
+    }
+
+    fun detect(id: String, options: android.content.SharedPreferences) {
+        needsReview.remove(id)
+        if (!options.getBoolean("automaticCrop", true)) return
+        val source = manager.state.value.pages.firstOrNull { it.id == id }?.sourceUri ?: return
+        detecting.add(id)
+        viewModelScope.launch {
+            try {
+                detectionSlots.acquire()
+                try {
+                    manager.autoDetectBoundaries(id)
+                    val page = manager.state.value.pages.firstOrNull { it.id == id }
+                    if (page != null && page.sourceUri == source && page.processingSettings.cropQuad.frameEdges().isNotEmpty()) needsReview.add(id)
+                } finally { detectionSlots.release() }
+            } finally { detecting.remove(id) }
+        }
+    }
+
+    fun save(
+        title: String, folderId: String?, checkDuplicates: Boolean,
+        append: (suspend (List<com.doxiva.core.data.scan.CapturedPageDraft>) -> AppResult<Unit>)?
+    ) {
+        if (saving || detecting.isNotEmpty() || completed != null) return
+        saving = true
+        error = null
+        viewModelScope.launch {
+            try {
+                if (append != null) {
+                    when (val result = append(manager.state.value.pages)) {
+                        is AppResult.Error -> error = result.error.message
+                        is AppResult.Success -> completed = null to false
+                    }
+                } else {
+                    val matches = if (checkDuplicates) manager.findPossibleDuplicates() else emptyList()
+                    if (matches.isNotEmpty()) duplicates = matches.map { it.title }
+                    else when (val result = manager.saveSession(title, folderId)) {
+                        is AppResult.Error -> error = result.error.message
+                        is AppResult.Success -> completed = result.data.id to share
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Could not save the scan. Check storage and retry."
+            } finally { saving = false }
+        }
+    }
+    val directory = java.io.File(cache, "scan_session/${java.util.UUID.randomUUID()}").apply { mkdirs() }
+    override fun onCleared() {
+        directory.deleteRecursively()
     }
 }

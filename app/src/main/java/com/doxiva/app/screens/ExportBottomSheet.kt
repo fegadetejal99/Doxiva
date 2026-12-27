@@ -1,10 +1,19 @@
 package com.doxiva.app.screens
 
 import android.content.Intent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.asImageBitmap
+import com.doxiva.core.data.pdf.parsePageRange
+import com.doxiva.core.data.pdf.ExportPayload
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,6 +85,7 @@ fun ExportBottomSheet(
     exportService: DocumentExportService,
     defaultWatermarkEnabled: Boolean = false,
     defaultWatermarkText: String = "For verification only",
+    combinedIds: List<String>? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -86,8 +96,16 @@ fun ExportBottomSheet(
         mutableIntStateOf(initialPageIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0)))
     }
     var singlePageFormat by remember { mutableStateOf(SinglePageExportFormat.JPG) }
-    var pdfPreset by remember { mutableStateOf(DocumentPdfExportPreset.NORMAL) }
-    var compressionPercent by remember { mutableIntStateOf(50) }
+    val prefs = remember { context.getSharedPreferences("workflow", android.content.Context.MODE_PRIVATE) }
+    var quality by remember { mutableStateOf(prefs.getString("quality", "High") ?: "High") }
+    val pdfPreset = if (quality == "High") DocumentPdfExportPreset.NORMAL else DocumentPdfExportPreset.COMPRESSED
+    var custom by remember { mutableIntStateOf(prefs.getInt("compression", 50)) }
+    val compressionPercent = when (quality) { "Small" -> 80; "Balanced" -> 45; else -> custom }
+    var range by remember { mutableStateOf("") }
+    var showRange by remember { mutableStateOf(false) }
+    val activeRange = if (showRange && exportScope == ExportScope.WHOLE_DOCUMENT) range else ""
+    val indexes = remember(activeRange, pageCount) { parsePageRange(activeRange, pageCount) }
+    var preview by remember { mutableStateOf<ExportPayload?>(null) }
     var watermarkEnabled by remember(defaultWatermarkEnabled) { mutableStateOf(defaultWatermarkEnabled) }
     var isExporting by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -107,6 +125,44 @@ fun ExportBottomSheet(
             pdfPreset = pdfPreset,
             compressionPercent = compressionPercent,
             watermarkText = if (watermarkEnabled) defaultWatermarkText.ifBlank { "For verification only" } else null
+        )
+    }
+
+    suspend fun renderExport(): AppResult<ExportPayload> {
+        prefs.edit().putString("quality", quality).putInt("compression", custom).apply()
+        return if (exportScope == ExportScope.WHOLE_DOCUMENT) {
+            exportService.exportCombined(request, combinedIds ?: listOf(documentId), activeRange)
+        } else exportService.export(request)
+    }
+
+    preview?.let { payload ->
+        var page by remember(payload) { mutableIntStateOf(0) }
+        val count = if (exportScope == ExportScope.WHOLE_DOCUMENT) indexes?.size ?: 1 else 1
+        val image by produceState<android.graphics.Bitmap?>(null, page, payload) {
+            value = null
+            value = if (payload.mimeType == "application/pdf") renderPdfPagePreview(context, payload.bytes, page)
+                else withContext(Dispatchers.Default) {
+                    android.graphics.BitmapFactory.decodeByteArray(payload.bytes, 0, payload.bytes.size,
+                        android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 })
+                }
+        }
+        AlertDialog(
+            onDismissRequest = { preview = null },
+            title = { Text("Preview • " + android.text.format.Formatter.formatFileSize(context, payload.bytes.size.toLong())) },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = false).verticalPageDrag(page, count) { page = it }, contentAlignment = Alignment.Center) {
+                        image?.let { Image(it.asImageBitmap(), "Export preview page ${page + 1}", Modifier.fillMaxWidth()) }
+                            ?: CircularProgressIndicator()
+                    }
+                    if (count > 1) Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(enabled = page > 0, onClick = { page-- }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous") }
+                        Text("${page + 1} / $count")
+                        IconButton(enabled = page + 1 < count, onClick = { page++ }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { preview = null }) { Text("Done") } }
         )
     }
 
@@ -136,7 +192,8 @@ fun ExportBottomSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = onDismiss,
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -144,270 +201,296 @@ fun ExportBottomSheet(
                 .padding(bottom = DoxivaSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header with file icon badge + output filename preview
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Column(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isPdfOutput) Icons.Outlined.PictureAsPdf else Icons.Outlined.Image,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Export $badgeLabel",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = request.fileName,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant
-                ) {
-                    Text(
-                        text = if (exportScope == ExportScope.WHOLE_DOCUMENT) {
-                            "${pageCount}p"
-                        } else {
-                            "p${selectedPageIndex + 1}"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            // Segmented Scope Selector
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    ExportScope.entries.forEach { option ->
-                        val selected = exportScope == option
-                        Surface(
-                            shape = RoundedCornerShape(9.dp),
-                            color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                            tonalElevation = if (selected) 2.dp else 0.dp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(9.dp))
-                                .clickable { exportScope = option }
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = option.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.onSurface
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Scope-specific options
-            if (exportScope == ExportScope.WHOLE_DOCUMENT) {
+                // Header with file icon badge + output filename preview
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    DocumentPdfExportPreset.entries.forEach { preset ->
-                        val selected = pdfPreset == preset
-                        val subtitle = when (preset) {
-                            DocumentPdfExportPreset.NORMAL -> "Sharp quality"
-                            DocumentPdfExportPreset.COMPRESSED -> "Smaller size"
-                        }
-                        ExportOptionCard(
-                            title = preset.label,
-                            subtitle = subtitle,
-                            selected = selected,
-                            onClick = { pdfPreset = preset },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                if (pdfPreset == DocumentPdfExportPreset.COMPRESSED) {
-                    val strengthLabel = when {
-                        compressionPercent < 35 -> "Light"
-                        compressionPercent < 70 -> "Medium"
-                        else -> "Strong"
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Compression level",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "$strengthLabel ($compressionPercent%)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Slider(
-                                value = compressionPercent.toFloat(),
-                                onValueChange = { compressionPercent = it.toInt() },
-                                valueRange = 10f..90f,
-                                steps = 7
-                            )
-                            val guidance = when {
-                                compressionPercent < 35 -> "Minimal quality loss — best for printing and sharp text."
-                                compressionPercent < 65 -> "Recommended balance — clear text with a much smaller file."
-                                else -> "Smallest file — may soften fine text or signatures."
-                            }
-                            Text(
-                                text = guidance,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            } else {
-                if (pageCount > 1) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 2.dp)
-                        ) {
-                            IconButton(
-                                enabled = selectedPageIndex > 0,
-                                onClick = { selectedPageIndex-- }
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-                                    contentDescription = "Previous page"
-                                )
-                            }
-                            Text(
-                                text = "Page ${selectedPageIndex + 1} of $pageCount",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                            IconButton(
-                                enabled = selectedPageIndex < pageCount - 1,
-                                onClick = { selectedPageIndex++ }
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                    contentDescription = "Next page"
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SinglePageExportFormat.entries.forEach { fmt ->
-                        val selected = singlePageFormat == fmt
-                        val subtitle = when (fmt) {
-                            SinglePageExportFormat.JPG -> "Photo"
-                            SinglePageExportFormat.PNG -> "Lossless"
-                            SinglePageExportFormat.PDF -> "1-page"
-                        }
-                        ExportOptionCard(
-                            title = fmt.label,
-                            subtitle = subtitle,
-                            selected = selected,
-                            onClick = { singlePageFormat = fmt },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            // Quick Watermark toggle (initialized from Settings -> Privacy & Sharing)
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { watermarkEnabled = !watermarkEnabled }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isPdfOutput) Icons.Outlined.PictureAsPdf else Icons.Outlined.Image,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Watermark", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                         Text(
-                            text = if (watermarkEnabled) "\"$defaultWatermarkText\"" else "Off — original unwatermarked file",
+                            text = "Export $badgeLabel",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = request.fileName,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Switch(
-                        checked = watermarkEnabled,
-                        onCheckedChange = { watermarkEnabled = it }
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = if (exportScope == ExportScope.WHOLE_DOCUMENT) {
+                                "${pageCount}p"
+                            } else {
+                                "p${selectedPageIndex + 1}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                if (combinedIds != null) {
+                    Text("${combinedIds.size} documents • $pageCount pages • Originals unchanged",
+                        style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    // Segmented Scope Selector
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            ExportScope.entries.forEach { option ->
+                                val selected = exportScope == option
+                                Surface(
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                    tonalElevation = if (selected) 2.dp else 0.dp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .clickable { exportScope = option }
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = option.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Scope-specific options
+                if (exportScope == ExportScope.WHOLE_DOCUMENT) {
+                    if (pageCount > 1) {
+                        TextButton(onClick = { showRange = !showRange }) {
+                            Text(if (showRange) "Use all pages" else "All $pageCount pages • Choose pages")
+                        }
+                        if (showRange) OutlinedTextField(range, { range = it.take(160) },
+                            label = { Text("Pages, e.g. 1, 3-5") }, isError = indexes == null,
+                            singleLine = true, modifier = Modifier.fillMaxWidth(),
+                            supportingText = { Text(if (indexes == null) "Choose pages from 1 to $pageCount" else "${indexes.size} selected") })
+                    }
+                    Text("PDF quality", style = MaterialTheme.typography.titleSmall)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("High", "Balanced", "Small", "Custom").forEach { name ->
+                            Surface(
+                                onClick = { quality = name }, modifier = Modifier.weight(if (name == "Balanced") 1.3f else 1f),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (quality == name) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Box(Modifier.height(48.dp), contentAlignment = Alignment.Center) {
+                                    Text(name, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                    if (quality == "Custom") {
+                        val strengthLabel = when {
+                            compressionPercent < 35 -> "Light"
+                            compressionPercent < 70 -> "Medium"
+                            else -> "Strong"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Compression level",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "$strengthLabel ($compressionPercent%)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Slider(
+                                    value = compressionPercent.toFloat(),
+                                    onValueChange = { custom = it.toInt() },
+                                    valueRange = 10f..90f,
+                                    steps = 7
+                                )
+                                val guidance = when {
+                                    compressionPercent < 35 -> "Minimal quality loss — best for printing and sharp text."
+                                    compressionPercent < 65 -> "Recommended balance — clear text with a much smaller file."
+                                    else -> "Smallest file — may soften fine text or signatures."
+                                }
+                                Text(
+                                    text = guidance,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    if (pageCount > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            ) {
+                                IconButton(
+                                    enabled = selectedPageIndex > 0,
+                                    onClick = { selectedPageIndex-- }
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                        contentDescription = "Previous page"
+                                    )
+                                }
+                                Text(
+                                    text = "Page ${selectedPageIndex + 1} of $pageCount",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                IconButton(
+                                    enabled = selectedPageIndex < pageCount - 1,
+                                    onClick = { selectedPageIndex++ }
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        contentDescription = "Next page"
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SinglePageExportFormat.entries.forEach { fmt ->
+                            val selected = singlePageFormat == fmt
+                            val subtitle = when (fmt) {
+                                SinglePageExportFormat.JPG -> "Photo"
+                                SinglePageExportFormat.PNG -> "Lossless"
+                                SinglePageExportFormat.PDF -> "1-page"
+                            }
+                            ExportOptionCard(
+                                title = fmt.label,
+                                subtitle = subtitle,
+                                selected = selected,
+                                onClick = { singlePageFormat = fmt },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                // Quick Watermark toggle (initialized from Settings -> Privacy & Sharing)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { watermarkEnabled = !watermarkEnabled }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Watermark", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = if (watermarkEnabled) "\"$defaultWatermarkText\"" else "Off — original unwatermarked file",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = watermarkEnabled,
+                            onCheckedChange = { watermarkEnabled = it }
+                        )
+                    }
                 }
             }
+            TextButton(enabled = !isExporting && indexes != null, onClick = {
+                scope.launch {
+                    isExporting = true
+                    statusMessage = null
+                    try {
+                        when (val result = renderExport()) {
+                            is AppResult.Success -> preview = result.data
+                            is AppResult.Error -> { isError = true; statusMessage = result.error.message }
+                        }
+                    } finally { isExporting = false }
+                }
+            }) { Text("Preview & check file size") }
 
             // Inline progress / status banner
             if (isExporting) {
@@ -471,7 +554,7 @@ fun ExportBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
-                    enabled = !isExporting && pageCount > 0,
+                    enabled = !isExporting && indexes != null,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -480,7 +563,7 @@ fun ExportBottomSheet(
                         scope.launch {
                             isExporting = true
                             statusMessage = null
-                            when (val res = exportService.export(request)) {
+                            when (val res = renderExport()) {
                                 is AppResult.Success -> {
                                     pendingSaveBytes = res.data.bytes
                                     createDocumentLauncher.launch(res.data.fileName)
@@ -500,7 +583,7 @@ fun ExportBottomSheet(
                 }
 
                 Button(
-                    enabled = !isExporting && pageCount > 0,
+                    enabled = !isExporting && indexes != null,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -509,7 +592,7 @@ fun ExportBottomSheet(
                         scope.launch {
                             isExporting = true
                             statusMessage = null
-                            when (val res = exportService.export(request)) {
+                            when (val res = renderExport()) {
                                 is AppResult.Success -> {
                                     val shareResult = runCatching {
                                         val intent = withContext(Dispatchers.IO) {

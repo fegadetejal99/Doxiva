@@ -84,8 +84,12 @@ class DocumentReminderService(
         if (delayDays <= 0L) {
             return AppResult.Error(AppError.Validation("Reminder delay must be positive"))
         }
+        return scheduleAt(documentId, documentTitle, System.currentTimeMillis() + TimeUnit.DAYS.toMillis(delayDays))
+    }
+
+    suspend fun scheduleAt(documentId: String, documentTitle: String, triggerAt: Long): AppResult<Long> {
         val now = System.currentTimeMillis()
-        val triggerAt = now + TimeUnit.DAYS.toMillis(delayDays)
+        if (triggerAt <= now) return AppResult.Error(AppError.Validation("Choose a future date"))
         return runCatching {
             reminderDao.upsert(
                 DocumentReminderEntity(
@@ -101,7 +105,7 @@ class DocumentReminderService(
                 .putString(DocumentReminderWorker.KEY_DOC_TITLE, documentTitle)
                 .build()
             val request = OneTimeWorkRequestBuilder<DocumentReminderWorker>()
-                .setInitialDelay(delayDays, TimeUnit.DAYS)
+                .setInitialDelay(triggerAt - now, TimeUnit.MILLISECONDS)
                 .setInputData(data)
                 .build()
             WorkManager.getInstance(context.applicationContext)

@@ -192,7 +192,7 @@ class ScanSessionManager(
             if (quadResult is AppResult.Success) {
                 val latest = _state.value.pages.firstOrNull { it.id == pageId } ?: return
                 // Never overwrite a crop quad that the user already adjusted manually.
-                if (latest.processingSettings.cropQuad.isFullFrame()) {
+                if (latest.sourceUri == draft.sourceUri && latest.processingSettings.cropQuad.isFullFrame()) {
                     updatePageProcessing(
                         pageId,
                         latest.processingSettings.copy(cropQuad = quadResult.data)
@@ -293,6 +293,11 @@ class ScanSessionManager(
                     imageBytes = payload.bytes,
                     settings = draft.processingSettings
                 )
+                if (processedResult is AppResult.Error) {
+                    storageCoordinator.permanentlyDeleteDocument(documentId)
+                    _state.update { it.copy(isSaving = false, errorMessage = processedResult.error.message) }
+                    return processedResult
+                }
                 if (processedResult is AppResult.Success) {
                     processedBytes = processedResult.data.bytes
                     outWidth = processedResult.data.widthPx

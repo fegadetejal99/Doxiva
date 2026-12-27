@@ -5,17 +5,21 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -29,6 +33,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -36,11 +41,18 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.OpenInFull
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
@@ -48,7 +60,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.AddAPhoto
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.geometry.Offset
@@ -63,6 +74,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.aspectRatio
@@ -84,14 +96,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import com.doxiva.core.data.pdf.DocumentExportService
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -156,10 +166,11 @@ fun DocumentDetailScreen(
     imageProcessor: DocumentImageProcessor,
     reminderService: DocumentReminderService,
     exportService: DocumentExportService,
-    preferencesRepository: com.doxiva.core.data.repository.UserPreferencesRepository? = null,
+    preferencesRepository: com.doxiva.core.data.repository.UserPreferencesRepository,
     onBack: () -> Unit,
     onOpenPdfTools: (String) -> Unit,
-    onAddPages: (String) -> Unit = {}
+    onAddPages: (String) -> Unit = {},
+    onOpenDocumentDetail: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -179,8 +190,11 @@ fun DocumentDetailScreen(
     var showReminderDialog by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
-    var currentPageIndex by remember { mutableIntStateOf(0) }
-    var isGridPages by remember { mutableStateOf(true) }
+    var currentPageIndex by rememberSaveable { mutableIntStateOf(0) }
+    var isGridPages by rememberSaveable { mutableStateOf(false) }
+    var continuous by rememberSaveable { mutableStateOf(true) }
+    var selectPages by remember { mutableStateOf(false) }
+    var confirmPages by remember { mutableStateOf<Set<String>?>(null) }
     var fullScreenPageIndex by remember { mutableStateOf<Int?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var deletingPage by remember { mutableStateOf<DocumentPage?>(null) }
@@ -189,62 +203,83 @@ fun DocumentDetailScreen(
     var isRotatingPage by remember { mutableStateOf(false) }
     var previewVersion by remember { mutableIntStateOf(0) }
 
-    val rotatePage: (DocumentPage) -> Unit = { page ->
+    // ── Page selection + extract state ───────────────────────────────────────
+    var selectedPageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val isPageSelectionMode = selectPages || selectedPageIds.isNotEmpty()
+    var showExtractDestinationSheet by remember { mutableStateOf(false) }
+    var extractTargetFolderId by remember { mutableStateOf<String?>(null) }
+    var showExtractRemoveDialog by remember { mutableStateOf(false) }
+    var isExtracting by remember { mutableStateOf(false) }
+    // ─────────────────────────────────────────────────────────────────────────
+
+    fun rotatePages(targets: List<DocumentPage>) {
         if (!isRotatingPage) {
             scope.launch {
                 isRotatingPage = true
-                val procRef = page.processedImagePath ?: page.originalImagePath
-                if (procRef != null) {
-                    val baseSettings = ImageProcessingSettings.fromJson(page.processingSettingsJson)
-                    val nextRotation = (page.rotationDegrees + 90) % 360
-                    val nextSettings = baseSettings.copy(rotationDegrees = nextRotation)
+                try {
+                    for (page in targets) {
+                        val procRef = page.processedImagePath ?: page.originalImagePath
+                        if (procRef != null) {
+                            val baseSettings = ImageProcessingSettings.fromJson(page.processingSettingsJson)
+                            val nextRotation = (page.rotationDegrees + 90) % 360
+                            val nextSettings = baseSettings.copy(rotationDegrees = nextRotation)
 
-                    val rotatedRes = withContext(Dispatchers.Default) {
-                        when (val readRes = storageAdapter.read(procRef)) {
-                            is AppResult.Success -> {
-                                val srcBytes = readRes.data
-                                val srcBitmap = BitmapFactory.decodeByteArray(srcBytes, 0, srcBytes.size)
-                                    ?: return@withContext AppResult.Error(
-                                        com.doxiva.core.common.AppError.Storage("Unable to decode page image")
-                                    )
-                                val matrix = android.graphics.Matrix().apply { postRotate(90f) }
-                                val rotated = Bitmap.createBitmap(
-                                    srcBitmap, 0, 0, srcBitmap.width, srcBitmap.height, matrix, true
-                                )
-                                val out = java.io.ByteArrayOutputStream()
-                                rotated.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                                val bytes = out.toByteArray()
-                                val w = rotated.width
-                                val h = rotated.height
-                                if (rotated !== srcBitmap) rotated.recycle()
-                                srcBitmap.recycle()
-                                AppResult.Success(Triple(bytes, w, h))
+                            val rotatedRes = withContext(Dispatchers.Default) {
+                                when (val readRes = storageAdapter.read(procRef)) {
+                                    is AppResult.Success -> {
+                                        val srcBytes = readRes.data
+                                        val srcBitmap = BitmapFactory.decodeByteArray(srcBytes, 0, srcBytes.size)
+                                            ?: return@withContext AppResult.Error(
+                                                com.doxiva.core.common.AppError.Storage("Unable to decode page image")
+                                            )
+                                        val matrix = android.graphics.Matrix().apply { postRotate(90f) }
+                                        val rotated = Bitmap.createBitmap(
+                                            srcBitmap, 0, 0, srcBitmap.width, srcBitmap.height, matrix, true
+                                        )
+                                        val out = java.io.ByteArrayOutputStream()
+                                        rotated.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                                        val bytes = out.toByteArray()
+                                        val w = rotated.width
+                                        val h = rotated.height
+                                        if (rotated !== srcBitmap) rotated.recycle()
+                                        srcBitmap.recycle()
+                                        AppResult.Success(Triple(bytes, w, h))
+                                    }
+                                    is AppResult.Error -> readRes
+                                }
                             }
-                            is AppResult.Error -> readRes
-                        }
-                    }
 
-                    when (rotatedRes) {
-                        is AppResult.Success -> {
-                            val (bytes, w, h) = rotatedRes.data
-                            storageCoordinator.updatePageProcessing(
-                                page = page,
-                                processedBytes = bytes,
-                                widthPx = w,
-                                heightPx = h,
-                                processingSettings = nextSettings
-                            )
-                            previewVersion++
-                        }
-                        is AppResult.Error -> {
-                            Toast.makeText(context, rotatedRes.error.message, Toast.LENGTH_SHORT).show()
+                            when (rotatedRes) {
+                                is AppResult.Success -> {
+                                    val (bytes, w, h) = rotatedRes.data
+                                    val updated = storageCoordinator.updatePageProcessing(
+                                        page = page,
+                                        processedBytes = bytes,
+                                        widthPx = w,
+                                        heightPx = h,
+                                        processingSettings = nextSettings
+                                    )
+                                    if (updated is AppResult.Error) {
+                                        Toast.makeText(context, updated.error.message, Toast.LENGTH_LONG).show()
+                                        return@launch
+                                    }
+                                    selectedPageIds = selectedPageIds - page.id
+                                    previewVersion++
+                                }
+                                is AppResult.Error -> {
+                                    Toast.makeText(context, rotatedRes.error.message, Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         }
                     }
+                    if (selectedPageIds.isEmpty()) selectPages = false
+                } finally {
+                    isRotatingPage = false
                 }
-                isRotatingPage = false
             }
         }
     }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
@@ -264,136 +299,226 @@ fun DocumentDetailScreen(
     val currentDoc = document
     val dateFormat = remember { SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.US) }
 
+    // Page selection back handler (higher priority)
+    BackHandler(enabled = isGridPages) { isGridPages = false }
+    BackHandler(enabled = isPageSelectionMode) {
+        selectPages = false
+        selectedPageIds = emptySet()
+    }
+
+    // ── Extract: copies pages to new doc, optionally removes from original ───
+    fun performExtract(removeFromOriginal: Boolean) {
+        val destination = extractTargetFolderId
+        scope.launch {
+            val doc = currentDoc ?: return@launch
+            isExtracting = true
+            try {
+                when (val result = managementCoordinator.combinePages(
+                    sourceIds = listOf(doc.id),
+                    title = "${doc.title} – Extract",
+                    folderId = destination,
+                    pageIds = selectedPageIds,
+                    removeFromOriginal = removeFromOriginal
+                )) {
+                    is AppResult.Success -> {
+                        if (removeFromOriginal) {
+                            document = (documentRepository.getById(doc.id) as? AppResult.Success)?.data ?: doc
+                        }
+                        selectedPageIds = emptySet()
+                        selectPages = false
+                        extractTargetFolderId = null
+                        onOpenDocumentDetail(result.data)
+                    }
+                    is AppResult.Error -> Toast.makeText(context, result.error.message, Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                isExtracting = false
+            }
+        }
+    }
+    // ─────────────────────────────────────────────────────────────────────────
+
+    fun chooseExtractDestination(folderId: String?) {
+        extractTargetFolderId = folderId
+        showExtractDestinationSheet = false
+        if (selectedPageIds.size < pages.size) {
+            showExtractRemoveDialog = true
+        } else {
+            performExtract(removeFromOriginal = false)
+        }
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                windowInsets = WindowInsets(0),
-                title = {
-                    Column(
-                        modifier = if (currentDoc != null) {
-                            Modifier.clickable { showRenameDialog = true }
-                        } else {
-                            Modifier
+            if (isPageSelectionMode) {
+                // ── Contextual page-selection top bar ────────────────────────
+                TopAppBar(
+                    windowInsets = WindowInsets(0),
+                    navigationIcon = {
+                        IconButton(onClick = { selectPages = false; selectedPageIds = emptySet() }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear selection")
                         }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = currentDoc?.title ?: "Document",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (currentDoc != null) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Edit,
-                                    contentDescription = "Rename document",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                        currentDoc?.let { doc ->
-                            val subtitle = buildList {
-                                add("${doc.pageCount}p")
-                                metadata?.category?.takeIf { it.isNotBlank() }?.let { add(it) }
-                                    ?: doc.category?.takeIf { it.isNotBlank() }?.let { add(it) }
-                            }.joinToString(" • ")
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    if (currentDoc != null) {
-                        if (pages.size > 1) {
-                            IconButton(onClick = { isGridPages = !isGridPages }) {
-                                Icon(
-                                    imageVector = if (isGridPages) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
-                                    contentDescription = if (isGridPages) "Single page view" else "Grid view"
-                                )
-                            }
-                        }
-                        IconButton(onClick = {
-                            scope.launch {
-                                val nextFav = !currentDoc.isFavorite
-                                documentRepository.setFavorite(currentDoc.id, nextFav)
-                                document = currentDoc.copy(isFavorite = nextFav)
-                            }
+                    },
+                    title = {
+                        Text(
+                            text = "${selectedPageIds.size} ${if (selectedPageIds.size == 1) "page" else "pages"} selected",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    actions = {
+                        TextButton(onClick = {
+                            selectedPageIds = if (selectedPageIds.size == pages.size) emptySet() else pages.map { it.id }.toSet()
                         }) {
-                            Icon(
-                                imageVector = if (currentDoc.isFavorite) Icons.Outlined.Star else Icons.Outlined.StarOutline,
-                                contentDescription = "Toggle favorite",
-                                tint = if (currentDoc.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
+                            Text(if (selectedPageIds.size == pages.size) "Clear" else "Select all")
                         }
-                        IconButton(onClick = { showOverflowMenu = true }) {
-                            Icon(Icons.Outlined.MoreVert, contentDescription = "More actions")
-                            DropdownMenu(
-                                expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false }
+                    }
+                )
+                // ─────────────────────────────────────────────────────────────
+            } else {
+                TopAppBar(
+                    windowInsets = WindowInsets(0),
+                    title = {
+                        Column(
+                            modifier = if (currentDoc != null) {
+                                Modifier.clickable { showRenameDialog = true }
+                            } else {
+                                Modifier
+                            }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                DropdownMenuItem(
-                                    text = { Text("Export") },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showExportSheet = true
-                                    }
+                                Text(
+                                    text = currentDoc?.title ?: "Document",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("Reminder") },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                        ) {
-                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                        } else {
-                                            showReminderDialog = true
-                                        }
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Rename") },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showRenameDialog = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Duplicate") },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        scope.launch { managementCoordinator.copyDocument(currentDoc.id) }
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showDeleteConfirm = true
-                                    }
+                                if (currentDoc != null) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = "Rename document",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            currentDoc?.let { doc ->
+                                val subtitle = buildList {
+                                    add("${doc.pageCount}p")
+                                    metadata?.category?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                        ?: doc.category?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                }.joinToString(" • ")
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = { if (isGridPages) { isGridPages = false } else onBack() }) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    actions = {
+                        if (currentDoc != null) {
+                            if (isGridPages) TextButton(onClick = { selectPages = true }) { Text("Select") }
+                            IconButton(onClick = {
+                                scope.launch {
+                                    val nextFav = !currentDoc.isFavorite
+                                    documentRepository.setFavorite(currentDoc.id, nextFav)
+                                    document = currentDoc.copy(isFavorite = nextFav)
+                                }
+                            }) {
+                                Icon(
+                                    imageVector = if (currentDoc.isFavorite) Icons.Outlined.Star else Icons.Outlined.StarOutline,
+                                    contentDescription = "Toggle favorite",
+                                    tint = if (currentDoc.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            IconButton(onClick = { showOverflowMenu = true }) {
+                                Icon(Icons.Outlined.MoreVert, contentDescription = "More actions")
+                                DropdownMenu(
+                                    expanded = showOverflowMenu,
+                                    onDismissRequest = { showOverflowMenu = false }
+                                ) {
+                                    DropdownMenuItem(text = { Text(if (continuous) "Horizontal paging" else "Vertical scrolling") },
+                                        onClick = { showOverflowMenu = false; isGridPages = false; continuous = !continuous })
+                                    DropdownMenuItem(text = { Text("Move to folder") },
+                                        onClick = { showOverflowMenu = false; showMoveDialog = true })
+                                    DropdownMenuItem(text = { Text("Document info") },
+                                        onClick = { showOverflowMenu = false; showMetadataDialog = true })
+                                    DropdownMenuItem(
+                                        text = { Text("Share PDF directly") },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            scope.launch {
+                                                try {
+                                                    val shared = shareDocuments(context, listOf(currentDoc), exportService, preferencesRepository)
+                                                    if (shared is AppResult.Error) Toast.makeText(context, shared.error.message, Toast.LENGTH_LONG).show()
+                                                } catch (e: Exception) {
+                                                    Toast.makeText(context, "Could not share PDF", Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Reminder") },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                            ) {
+                                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            } else {
+                                                showReminderDialog = true
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Rename") },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showRenameDialog = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Duplicate") },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            scope.launch { managementCoordinator.copyDocument(currentDoc.id) }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showDeleteConfirm = true
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
-                }
-            )
+                )
+            }
         },
         bottomBar = {
-            if (currentDoc != null) {
+            if (isPageSelectionMode) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    val enabled = selectedPageIds.isNotEmpty() && !isRotatingPage
+                    TextButton(enabled = enabled, onClick = { rotatePages(pages.filter { it.id in selectedPageIds }) }) { Text("Rotate") }
+                    TextButton(enabled = enabled, onClick = { showExtractDestinationSheet = true }) { Text("Extract") }
+                    TextButton(enabled = enabled && selectedPageIds.size < pages.size,
+                        onClick = { confirmPages = selectedPageIds }) { Text("Delete") }
+                }
+            } else if (currentDoc != null) {
                 Surface(
                     tonalElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth()
@@ -408,7 +533,7 @@ fun DocumentDetailScreen(
                         if (pages.isNotEmpty()) {
                             CompactQuickActionButton(
                                 icon = Icons.Outlined.Crop,
-                                label = "Crop",
+                                label = "Edit",
                                 onClick = {
                                     editingPage = pages[currentPageIndex.coerceIn(0, pages.lastIndex)]
                                 },
@@ -417,7 +542,7 @@ fun DocumentDetailScreen(
                         }
                         CompactQuickActionButton(
                             icon = Icons.Outlined.Share,
-                            label = "Export",
+                            label = "Share",
                             onClick = { showExportSheet = true },
                             modifier = Modifier.weight(1f)
                         )
@@ -428,16 +553,14 @@ fun DocumentDetailScreen(
                             modifier = Modifier.weight(1f)
                         )
                         CompactQuickActionButton(
-                            icon = Icons.Outlined.FolderOpen,
-                            label = "Move",
-                            onClick = { showMoveDialog = true },
+                            icon = if (isGridPages) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
+                            label = if (isGridPages) "Read" else "Pages",
+                            onClick = { isGridPages = !isGridPages },
                             modifier = Modifier.weight(1f)
                         )
                         CompactQuickActionButton(
-                            icon = Icons.Outlined.Edit,
-                            label = "Info",
-                            onClick = { showMetadataDialog = true },
-                            modifier = Modifier.weight(1f)
+                            icon = Icons.Outlined.AddAPhoto, label = "Add",
+                            onClick = { onAddPages(currentDoc.id) }, modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -514,8 +637,9 @@ fun DocumentDetailScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
                     .padding(DoxivaSpacing.sm)
-                    .pointerInput(pages.size) {
-                        if (pages.size <= 1) return@pointerInput
+                    .pointerInput(pages.size, isPageSelectionMode) {
+                        // Drag-reorder is disabled while in page selection mode
+                        if (pages.size <= 1 || isPageSelectionMode) return@pointerInput
                         detectDragGesturesAfterLongPress(
                             onDragStart = { startOffset ->
                                 val hit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
@@ -570,7 +694,6 @@ fun DocumentDetailScreen(
                                     val moved = mutable.removeAt(fromIdx)
                                     mutable.add(toIdx, moved)
                                     localPages = mutable
-                                    // Keep the dragged card glued under the user's finger across the slot swap
                                     draggingOffset += Offset(
                                         x = (draggedInfo.offset.x - targetInfo.offset.x).toFloat(),
                                         y = (draggedInfo.offset.y - targetInfo.offset.y).toFloat()
@@ -585,6 +708,7 @@ fun DocumentDetailScreen(
             ) {
                 gridItemsIndexed(localPages, key = { _, p -> p.id }) { idx, page ->
                     val isDragging = draggingPageId == page.id
+                    val isPageSelected = page.id in selectedPageIds
                     SquarePageGridItem(
                         page = page,
                         pageNumber = idx + 1,
@@ -594,6 +718,8 @@ fun DocumentDetailScreen(
                         previewVersion = previewVersion,
                         storageAdapter = storageAdapter,
                         isDragging = isDragging,
+                        isSelected = isPageSelected,
+                        isSelectionMode = isPageSelectionMode,
                         modifier = Modifier
                             .zIndex(if (isDragging) 2f else 0f)
                             .then(if (!isDragging) Modifier.animateItem() else Modifier)
@@ -642,13 +768,22 @@ fun DocumentDetailScreen(
                                 deletingPage = page
                             }
                         },
-                        onRotate = { rotatePage(page) },
+                        onRotate = { rotatePages(listOf(page)) },
                         onClick = {
-                            if (draggingPageId == null) {
+                            if (isPageSelectionMode) {
+                                // In selection mode: tap toggles selection
+                                selectedPageIds = if (isPageSelected) {
+                                    selectedPageIds - page.id
+                                } else {
+                                    selectedPageIds + page.id
+                                }
+                            } else if (draggingPageId == null) {
+                                // Read from the selected page in the current reading mode
                                 currentPageIndex = idx
                                 isGridPages = false
                             }
-                        }
+                        },
+                        onSelect = { selectedPageIds = setOf(page.id) }
                     )
                 }
                 item(key = "add_page_tile") {
@@ -657,7 +792,9 @@ fun DocumentDetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(0.75f)
-                            .clickable { currentDoc?.let { onAddPages(it.id) } }
+                            .clickable(enabled = !isPageSelectionMode) {
+                                currentDoc?.let { onAddPages(it.id) }
+                            }
                     ) {
                         Box(
                             modifier = Modifier
@@ -685,12 +822,65 @@ fun DocumentDetailScreen(
                     }
                 }
             }
+        } else if (!continuous) {
+            val pager = rememberPagerState(initialPage = currentPageIndex.coerceIn(pages.indices), pageCount = { pages.size })
+            val strip = rememberLazyListState()
+            var zoomed by remember { mutableStateOf(false) }
+            LaunchedEffect(pager.currentPage, pages.size) {
+                currentPageIndex = pager.currentPage.coerceIn(pages.indices)
+                zoomed = false
+                if (strip.layoutInfo.visibleItemsInfo.none { it.index == currentPageIndex }) strip.scrollToItem(currentPageIndex)
+            }
+            LaunchedEffect(fullScreenPageIndex) {
+                if (fullScreenPageIndex == null && pager.currentPage != currentPageIndex) {
+                    pager.scrollToPage(currentPageIndex.coerceIn(pages.indices))
+                }
+            }
+            Column(Modifier.fillMaxSize().padding(innerPadding), horizontalAlignment = Alignment.CenterHorizontally) {
+                HorizontalPager(state = pager, userScrollEnabled = !zoomed, modifier = Modifier.weight(1f),
+                    key = { pages[it].id }) { index ->
+                    FullScreenZoomablePage(pages[index], index + 1, previewVersion, storageAdapter,
+                        pager.currentPage == index, { if (pager.currentPage == index) zoomed = it },
+                        { fullScreenPageIndex = index })
+                }
+                if (pages.size > 1) {
+                    Text("Page ${pager.currentPage + 1} of ${pages.size}", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(state = strip, modifier = Modifier.padding(6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(pages, key = { _, page -> page.id }) { index, page ->
+                            val bitmap by produceState<Bitmap?>(null, page, previewVersion) {
+                                value = loadPageThumbnail(page, storageAdapter)
+                            }
+                            Surface(
+                                modifier = Modifier.size(48.dp, 64.dp),
+                                shape = RoundedCornerShape(6.dp),
+                                border = if (pager.currentPage == index) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                onClick = { scope.launch { pager.scrollToPage(index) } }
+                            ) {
+                                bitmap?.let { Image(it.asImageBitmap(), "Page ${index + 1}", contentScale = ContentScale.Fit) }
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             val listState = rememberLazyListState(
                 initialFirstVisibleItemIndex = currentPageIndex.coerceIn(0, pages.lastIndex)
             )
-            LaunchedEffect(listState.firstVisibleItemIndex) {
-                currentPageIndex = listState.firstVisibleItemIndex
+            // Target the most visible page for Edit and Share, even when the previous
+            // page still has a few pixels on screen.
+            LaunchedEffect(listState, fullScreenPageIndex, pages.size) {
+                if (fullScreenPageIndex != null) return@LaunchedEffect
+                val target = currentPageIndex.coerceIn(pages.indices)
+                if (listState.layoutInfo.visibleItemsInfo.none { it.index == target }) {
+                    listState.scrollToItem(target)
+                }
+                androidx.compose.runtime.snapshotFlow {
+                    val layout = listState.layoutInfo
+                    layout.visibleItemsInfo.maxByOrNull {
+                        minOf(it.offset + it.size, layout.viewportEndOffset) -
+                            maxOf(it.offset, layout.viewportStartOffset)
+                    }?.index
+                }.collect { index -> if (index != null) currentPageIndex = index }
             }
             Box(
                 modifier = Modifier
@@ -733,7 +923,7 @@ fun DocumentDetailScreen(
                             .padding(bottom = 12.dp)
                     ) {
                         Text(
-                            text = "${listState.firstVisibleItemIndex + 1} / ${pages.size}",
+                            text = "Page ${currentPageIndex + 1} of ${pages.size}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -749,6 +939,7 @@ fun DocumentDetailScreen(
         FullScreenPageViewer(
             documentTitle = currentDoc.title,
             pages = pages,
+            vertical = continuous,
             initialPageIndex = fsIndex.coerceIn(0, pages.lastIndex),
             previewVersion = previewVersion,
             isRotating = isRotatingPage,
@@ -758,7 +949,7 @@ fun DocumentDetailScreen(
                 fullScreenPageIndex = newIdx
             },
             onCropEnhance = { page -> editingPage = page },
-            onRotate = { page -> rotatePage(page) },
+            onRotate = { page -> rotatePages(listOf(page)) },
             onExportShare = { pageIdx ->
                 currentPageIndex = pageIdx
                 showExportSheet = true
@@ -767,6 +958,111 @@ fun DocumentDetailScreen(
             onDismiss = { fullScreenPageIndex = null }
         )
     }
+
+    confirmPages?.let { ids ->
+        AlertDialog(
+            onDismissRequest = { confirmPages = null },
+            title = { Text("Delete ${ids.size} selected pages?") },
+            text = { Text("This removes the pages permanently. The remaining pages will be renumbered.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmPages = null
+                    scope.launch {
+                        when (val result = managementCoordinator.removePages(documentId, ids)) {
+                            is AppResult.Error -> Toast.makeText(context, result.error.message, Toast.LENGTH_LONG).show()
+                            is AppResult.Success -> {
+                                selectedPageIds = emptySet()
+                                selectPages = false
+                                document = (documentRepository.getById(documentId) as? AppResult.Success)?.data ?: document
+                            }
+                        }
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmPages = null }) { Text("Cancel") } }
+        )
+    }
+
+    // ── Extract: destination folder picker ───────────────────────────────────
+    if (showExtractDestinationSheet && currentDoc != null) {
+        MoveToFolderSheet(
+            creatingDocument = true,
+            documentTitle = "${selectedPageIds.size} ${if (selectedPageIds.size == 1) "page" else "pages"}",
+            currentFolderId = currentDoc.folderId,
+            folders = folders,
+            onSelectFolder = { destinationId ->
+                chooseExtractDestination(destinationId)
+            },
+            onCreateAndMove = { folderName ->
+                scope.launch {
+                    val now = System.currentTimeMillis()
+                    val res = folderRepository.save(
+                        Folder(name = folderName, parentId = currentDoc.folderId, createdAt = now, updatedAt = now)
+                    )
+                    showExtractDestinationSheet = false
+                    when (res) {
+                        is AppResult.Success -> chooseExtractDestination(res.data.id)
+                        is AppResult.Error -> Toast.makeText(context, res.error.message, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { showExtractDestinationSheet = false }
+        )
+    }
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // ── Extract: remove-from-original dialog ─────────────────────────────────
+    if (showExtractRemoveDialog && currentDoc != null) {
+        val count = selectedPageIds.size
+        AlertDialog(
+            onDismissRequest = { showExtractRemoveDialog = false },
+            title = { Text("Remove from \"${currentDoc.title}\"?") },
+            text = {
+                Text(
+                    "Remove the $count ${if (count == 1) "page" else "pages"} from the original document, " +
+                        "or keep them and just create a copy?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showExtractRemoveDialog = false
+                    performExtract(true)
+                }) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showExtractRemoveDialog = false
+                    performExtract(false)
+                }) {
+                    Text("Keep in original")
+                }
+            }
+        )
+    }
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // ── Extract: in-progress overlay ─────────────────────────────────────────
+    if (isExtracting) {
+        Dialog(
+            onDismissRequest = {},
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)
+        ) {
+            Surface(shape = MaterialTheme.shapes.large, tonalElevation = 6.dp) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator()
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text("Extracting pages…", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+    // ─────────────────────────────────────────────────────────────────────────
 
     if (showReminderDialog && currentDoc != null) {
         AlertDialog(
@@ -793,6 +1089,22 @@ fun DocumentDetailScreen(
                             Text(label)
                         }
                     }
+                    OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                        val today = java.util.Calendar.getInstance()
+                        android.app.DatePickerDialog(context, { _, year, month, day ->
+                            val date = java.util.Calendar.getInstance().apply {
+                                set(year, month, day, 9, 0, 0)
+                            }
+                            scope.launch {
+                                val result = reminderService.scheduleAt(currentDoc.id, currentDoc.title, date.timeInMillis)
+                                if (result is AppResult.Error) Toast.makeText(context, result.error.message, Toast.LENGTH_LONG).show()
+                                else showReminderDialog = false
+                            }
+                        }, today.get(java.util.Calendar.YEAR), today.get(java.util.Calendar.MONTH),
+                            today.get(java.util.Calendar.DAY_OF_MONTH)).apply {
+                                datePicker.minDate = today.apply { add(java.util.Calendar.DATE, 1) }.timeInMillis
+                            }.show()
+                    }) { Text("Choose a date") }
                     if (activeReminder != null) {
                         TextButton(
                             onClick = {
@@ -900,8 +1212,8 @@ fun DocumentDetailScreen(
     }
 
     if (showExportSheet && currentDoc != null) {
-        val wmEnabled = preferencesRepository?.watermarkOnShareEnabled?.collectAsStateWithLifecycle(initialValue = false)?.value ?: false
-        val wmText = preferencesRepository?.watermarkText?.collectAsStateWithLifecycle(initialValue = "For verification only")?.value ?: "For verification only"
+        val wmEnabled = preferencesRepository.watermarkOnShareEnabled.collectAsStateWithLifecycle(initialValue = false).value
+        val wmText = preferencesRepository.watermarkText.collectAsStateWithLifecycle(initialValue = "For verification only").value
         ExportBottomSheet(
             documentId = currentDoc.id,
             documentTitle = currentDoc.title,
@@ -933,6 +1245,7 @@ fun DocumentDetailScreen(
             }
         )
     }
+
     deletingPage?.let { pageToDelete ->
         AlertDialog(
             onDismissRequest = { deletingPage = null },
@@ -944,25 +1257,13 @@ fun DocumentDetailScreen(
                     deletingPage = null
                     if (doc != null && pages.size > 1) {
                         scope.launch {
-                            pageRepository.deletePage(pageToDelete.id)
-                            // Clean up orphaned page files from storage
-                            pageToDelete.originalImagePath?.let { storageAdapter.delete(it) }
-                            pageToDelete.processedImagePath?.let { storageAdapter.delete(it) }
-                            storageAdapter.delete(
-                                com.doxiva.core.storage.DocumentStorageLayout.pageThumbnailRef(doc.id, pageToDelete.id)
-                            )
-                            val remaining = pages.filterNot { it.id == pageToDelete.id }
-                                .mapIndexed { i, p -> p.copy(pageOrder = i + 1) }
-                            pageRepository.savePages(doc.id, remaining)
-                            val updatedDoc = doc.copy(
-                                pageCount = remaining.size,
-                                updatedAt = System.currentTimeMillis()
-                            )
-                            documentRepository.save(updatedDoc)
-                            document = updatedDoc
-                            currentPageIndex = currentPageIndex.coerceAtMost((remaining.size - 1).coerceAtLeast(0))
-                            if (fullScreenPageIndex != null) {
-                                fullScreenPageIndex = currentPageIndex
+                            when (val result = managementCoordinator.removePages(doc.id, setOf(pageToDelete.id))) {
+                                is AppResult.Error -> Toast.makeText(context, result.error.message, Toast.LENGTH_LONG).show()
+                                is AppResult.Success -> {
+                                    document = (documentRepository.getById(doc.id) as? AppResult.Success)?.data ?: document
+                                    currentPageIndex = currentPageIndex.coerceAtMost((pages.size - 1).coerceAtLeast(0))
+                                    if (fullScreenPageIndex != null) fullScreenPageIndex = currentPageIndex
+                                }
                             }
                         }
                     }
@@ -1056,6 +1357,7 @@ fun DocumentDetailScreen(
             page = draft,
             imageReader = originalReader,
             imageProcessor = imageProcessor,
+            allowApplyAll = pages.size > 1,
             initialCropMode = true,
             onApplyToPage = { newSettings -> applySettingsToPages(listOf(pageToEdit), newSettings) },
             onApplyToAll = { newSettings -> applySettingsToPages(pages, newSettings) },
@@ -1064,6 +1366,7 @@ fun DocumentDetailScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SquarePageGridItem(
     page: DocumentPage,
@@ -1078,6 +1381,9 @@ private fun SquarePageGridItem(
     onRotate: () -> Unit,
     onDelete: () -> Unit,
     onClick: () -> Unit,
+    onSelect: () -> Unit,
+    isSelected: Boolean = false,
+    isSelectionMode: Boolean = false,
     isDragging: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -1092,11 +1398,41 @@ private fun SquarePageGridItem(
             }
         }
     }
+    // Page selection animations
+    val pageSelectionScale by animateFloatAsState(
+        targetValue = if (isSelected) 0.97f else 1f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "pageSelectionScale"
+    )
+    val pageSelectionBorderWidth by animateDpAsState(
+        targetValue = if (isSelected) 3.dp else 0.dp,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "pageSelectionBorderWidth"
+    )
+    val pageSelectionElevation by animateDpAsState(
+        targetValue = if (isSelected) 8.dp else 0.dp,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "pageSelectionElevation"
+    )
+
     Card(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            width = pageSelectionBorderWidth,
+            color = if (isSelected) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
+            } else {
+                Color.Transparent
+            }
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = pageSelectionElevation),
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(0.75f)
+            .graphicsLayer {
+                scaleX = pageSelectionScale
+                scaleY = pageSelectionScale
+            }
             .clickable(enabled = !isDragging, onClick = onClick)
     ) {
         Box(
@@ -1115,12 +1451,35 @@ private fun SquarePageGridItem(
             } else {
                 CircularProgressIndicator(strokeWidth = 2.dp)
             }
-            // OKEN-style bottom translucent page badge (01, 02, ...) with page actions menu
+
+            // Selection tint overlay with animation
+            val overlayAlpha by animateFloatAsState(
+                targetValue = if (isSelected) 0.22f else 0f,
+                animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                label = "overlayAlpha"
+            )
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                                )
+                            )
+                        )
+                        .alpha(overlayAlpha)
+                )
+            }
+
+            // Bottom bar: page number badge + overflow menu (hidden in selection mode)
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .background(androidx.compose.ui.graphics.Color(0x73000000))
+                    .background(Color(0x73000000))
                     .padding(start = 8.dp, end = 2.dp, top = 1.dp, bottom = 1.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -1128,46 +1487,115 @@ private fun SquarePageGridItem(
                 Text(
                     text = String.format(Locale.US, "%02d", pageNumber),
                     style = MaterialTheme.typography.labelSmall,
-                    color = androidx.compose.ui.graphics.Color.White
+                    color = Color.White
                 )
-                Box {
-                    IconButton(
-                        onClick = { showMenu = true },
-                        modifier = Modifier.size(26.dp)
+                if (!isSelectionMode) {
+                    Box {
+                        IconButton(
+                            onClick = { showMenu = true },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = "Page actions",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showMenu,
+                            onDismissRequest = { showMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Select pages") },
+                                onClick = { showMenu = false; onSelect() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Rotate 90°") },
+                                onClick = { showMenu = false; onRotate() }
+                            )
+                            if (canMoveLeft) {
+                                DropdownMenuItem(
+                                    text = { Text("Move Left") },
+                                    onClick = { showMenu = false; onMoveLeft() }
+                                )
+                            }
+                            if (canMoveRight) {
+                                DropdownMenuItem(
+                                    text = { Text("Move Right") },
+                                    onClick = { showMenu = false; onMoveRight() }
+                                )
+                            }
+                            if (canDelete) {
+                                DropdownMenuItem(
+                                    text = { Text("Delete Page", color = MaterialTheme.colorScheme.error) },
+                                    onClick = { showMenu = false; onDelete() }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Selection indicator icon (top-right corner) - Improved design
+            if (isSelectionMode) {
+                val indicatorScale by animateFloatAsState(
+                    targetValue = if (isSelected) 1.15f else 0.9f,
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    label = "indicatorScale"
+                )
+                val indicatorSize by animateDpAsState(
+                    targetValue = if (isSelected) 28.dp else 22.dp,
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    label = "indicatorSize"
+                )
+                val indicatorElevation by animateDpAsState(
+                    targetValue = if (isSelected) 4.dp else 1.dp,
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    label = "indicatorElevation"
+                )
+
+                Surface(
+                    shape = CircleShape,
+                    tonalElevation = indicatorElevation,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(indicatorSize)
+                        .graphicsLayer {
+                            scaleX = indicatorScale
+                            scaleY = indicatorScale
+                        }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                brush = if (isSelected) {
+                                    Brush.radialGradient(
+                                        colors = listOf(
+                                            MaterialTheme.colorScheme.primary,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                                        )
+                                    )
+                                } else {
+                                    Brush.radialGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = 0.95f),
+                                            Color.White.copy(alpha = 0.8f)
+                                        )
+                                    )
+                                },
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = "Page actions",
-                            tint = androidx.compose.ui.graphics.Color.White,
-                            modifier = Modifier.size(16.dp)
+                            imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                            contentDescription = if (isSelected) "Selected" else "Not selected",
+                            tint = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(if (isSelected) 20.dp else 16.dp)
                         )
-                    }
-                    DropdownMenu(
-                        expanded = showMenu,
-                        onDismissRequest = { showMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Rotate 90°") },
-                            onClick = { showMenu = false; onRotate() }
-                        )
-                        if (canMoveLeft) {
-                            DropdownMenuItem(
-                                text = { Text("Move Left") },
-                                onClick = { showMenu = false; onMoveLeft() }
-                            )
-                        }
-                        if (canMoveRight) {
-                            DropdownMenuItem(
-                                text = { Text("Move Right") },
-                                onClick = { showMenu = false; onMoveRight() }
-                            )
-                        }
-                        if (canDelete) {
-                            DropdownMenuItem(
-                                text = { Text("Delete Page", color = MaterialTheme.colorScheme.error) },
-                                onClick = { showMenu = false; onDelete() }
-                            )
-                        }
                     }
                 }
             }
@@ -1284,7 +1712,6 @@ private fun DocumentPagePreviewItem(
                             do {
                                 val event = awaitPointerEvent()
                                 val pointerCount = event.changes.count { it.pressed }
-                                // Pass single-finger drags to LazyColumn when not zoomed in
                                 if (pointerCount >= 2 || scale > 1.05f) {
                                     val zoomChange = event.calculateZoom()
                                     val panChange = event.calculatePan()
@@ -1352,18 +1779,20 @@ private fun DocumentPagePreviewItem(
 }
 
 @Composable
-private fun FullScreenPageViewer(
+internal fun FullScreenPageViewer(
     documentTitle: String,
     pages: List<DocumentPage>,
-    initialPageIndex: Int,
-    previewVersion: Int,
-    isRotating: Boolean,
+    initialPageIndex: Int = 0,
+    previewVersion: Int = 0,
+    isRotating: Boolean = false,
     storageAdapter: StorageAdapter,
-    onPageChanged: (Int) -> Unit,
-    onCropEnhance: (DocumentPage) -> Unit,
-    onRotate: (DocumentPage) -> Unit,
-    onExportShare: (Int) -> Unit,
-    onDelete: (DocumentPage) -> Unit,
+    vertical: Boolean = true,
+    readOnly: Boolean = false,
+    onPageChanged: (Int) -> Unit = {},
+    onCropEnhance: (DocumentPage) -> Unit = {},
+    onRotate: (DocumentPage) -> Unit = {},
+    onExportShare: (Int) -> Unit = {},
+    onDelete: (DocumentPage) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val pagerState = rememberPagerState(
@@ -1393,11 +1822,7 @@ private fun FullScreenPageViewer(
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            HorizontalPager(
-                state = pagerState,
-                userScrollEnabled = !isCurrentZoomed,
-                modifier = Modifier.fillMaxSize()
-            ) { pageIdx ->
+            val pageContent: @Composable (Int) -> Unit = { pageIdx ->
                 val page = pages[pageIdx]
                 FullScreenZoomablePage(
                     page = page,
@@ -1410,6 +1835,16 @@ private fun FullScreenPageViewer(
                     },
                     onSingleTap = { showChrome = !showChrome }
                 )
+            }
+
+            if (vertical) {
+                androidx.compose.foundation.pager.VerticalPager(
+                    state = pagerState, userScrollEnabled = !isCurrentZoomed, modifier = Modifier.fillMaxSize()
+                ) { pageContent(it) }
+            } else {
+                HorizontalPager(
+                    state = pagerState, userScrollEnabled = !isCurrentZoomed, modifier = Modifier.fillMaxSize()
+                ) { pageContent(it) }
             }
 
             AnimatedVisibility(
@@ -1455,7 +1890,7 @@ private fun FullScreenPageViewer(
             }
 
             AnimatedVisibility(
-                visible = showChrome,
+                visible = showChrome && !readOnly,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter)

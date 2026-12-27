@@ -2,12 +2,10 @@ package com.doxiva.app.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -89,12 +87,20 @@ fun MoveToFolderSheet(
     folders: List<Folder>,
     onSelectFolder: (String?) -> Unit,
     onCreateAndMove: ((String) -> Unit)? = null,
+    creatingDocument: Boolean = false,
+    heading: String? = null,
     onDismiss: () -> Unit
 ) {
     val tree = remember(folders) { buildOrderedFolderTree(folders) }
+    var query by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf(currentFolderId) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences("workflow", android.content.Context.MODE_PRIVATE) }
+    val recent = remember { prefs.getString("recentFolders", "").orEmpty().split(",").filter { it.isNotBlank() } }
+    val matches = tree.filter { it.folder.name.contains(query.trim(), ignoreCase = true) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -109,7 +115,7 @@ fun MoveToFolderSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Move to Folder",
+                        text = heading ?: if (creatingDocument) "Save to Folder" else "Move to Folder",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -134,14 +140,18 @@ fun MoveToFolderSheet(
                 }
             }
 
-            if (currentFolderId != null) {
+            if (tree.size > 4) {
+                OutlinedTextField(query, { query = it }, singleLine = true, label = { Text("Search folders") },
+                    modifier = Modifier.fillMaxWidth())
+            }
+            if (creatingDocument || currentFolderId != null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { onSelectFolder(null) }
+                        .clickable { selected = null }
                 ) {
                     Row(
                         modifier = Modifier
@@ -158,7 +168,7 @@ fun MoveToFolderSheet(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Remove from folder",
+                                text = if (selected == null) "✓ Docs" else "Docs",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium
                             )
@@ -202,13 +212,22 @@ fun MoveToFolderSheet(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier
+                    modifier = Modifier.weight(1f, fill = false)
                         .fillMaxWidth()
                         .heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    items(tree, key = { it.folder.id }) { entry ->
-                        val isCurrent = entry.folder.id == currentFolderId
+                    val shortcuts = recent.mapNotNull { id -> tree.find { it.folder.id == id } }
+                    if (query.isEmpty() && tree.size > 4 && shortcuts.isNotEmpty()) {
+                        item { Text("Recent locations", style = MaterialTheme.typography.labelMedium) }
+                        items(shortcuts, key = { "recent-" + it.folder.id }) { entry ->
+                            Text(entry.folder.name, Modifier.fillMaxWidth().clickable { selected = entry.folder.id }.padding(12.dp))
+                        }
+                        item { Text("All folders", style = MaterialTheme.typography.labelMedium) }
+                    }
+                    if (matches.isEmpty()) item { Text("No matching folders") }
+                    items(matches, key = { it.folder.id }) { entry ->
+                        val isCurrent = entry.folder.id == selected
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (isCurrent) {
@@ -219,15 +238,15 @@ fun MoveToFolderSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable(enabled = !isCurrent) {
-                                    onSelectFolder(entry.folder.id)
+                                .clickable(enabled = creatingDocument || !isCurrent) {
+                                    selected = entry.folder.id
                                 }
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(
-                                        start = (12 + entry.depth * 20).dp,
+                                        start = (12 + entry.depth.coerceAtMost(6) * 20).dp,
                                         end = 12.dp,
                                         top = 10.dp,
                                         bottom = 10.dp
@@ -263,7 +282,25 @@ fun MoveToFolderSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(2.dp))
+            val name = folders.find { it.id == selected }?.name ?: "Docs"
+            androidx.compose.material3.Button(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = (creatingDocument || selected != currentFolderId) && (selected == null || folders.any { it.id == selected }),
+                onClick = {
+                    selected?.let { id ->
+                        prefs.edit().putString("recentFolders", (listOf(id) + recent).distinct().take(3).joinToString(",")).apply()
+                    }
+                    onSelectFolder(selected)
+                }
+            ) {
+                val verb = when {
+                    heading?.startsWith("Copy") == true -> "Copy"
+                    !creatingDocument || heading?.startsWith("Move") == true -> "Move"
+                    heading != null -> "Choose"
+                    else -> "Save to"
+                }
+                Text("$verb • $name", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 
@@ -291,7 +328,7 @@ fun MoveToFolderSheet(
                         showNewFolderDialog = false
                         onCreateAndMove(trimmed)
                     }
-                ) { Text("Create & Move") }
+                ) { Text(if (creatingDocument) "Create & Save" else "Create & Move") }
             },
             dismissButton = {
                 TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") }

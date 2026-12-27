@@ -36,11 +36,19 @@ data class DocumentQuad(
     val bottomRight: NormalizedPoint,
     val bottomLeft: NormalizedPoint
 ) {
-    fun isFullFrame(tolerance: Float = 0.01f): Boolean =
+    fun isFullFrame(tolerance: Float = 0.000001f): Boolean =
         topLeft.x <= tolerance && topLeft.y <= tolerance &&
             topRight.x >= 1f - tolerance && topRight.y <= tolerance &&
             bottomRight.x >= 1f - tolerance && bottomRight.y >= 1f - tolerance &&
             bottomLeft.x <= tolerance && bottomLeft.y >= 1f - tolerance
+
+    /** Sides retained at the image limits when no page boundary is visible. */
+    fun frameEdges(): List<String> = buildList {
+        if (maxOf(topLeft.y, topRight.y) <= 0.00001f) add("top")
+        if (minOf(topRight.x, bottomRight.x) >= 0.99999f) add("right")
+        if (minOf(bottomLeft.y, bottomRight.y) >= 0.99999f) add("bottom")
+        if (maxOf(topLeft.x, bottomLeft.x) <= 0.00001f) add("left")
+    }
 
     companion object {
         val DEFAULT_FULL_FRAME = DocumentQuad(

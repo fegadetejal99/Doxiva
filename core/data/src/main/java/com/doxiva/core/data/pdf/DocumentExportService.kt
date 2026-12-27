@@ -50,10 +50,38 @@ class DocumentExportService(
         }
 
         return@withContext when (request.scope) {
-            ExportScope.SINGLE_PAGE -> exportSinglePage(request, pages.mapNotNull { it.processedImagePath ?: it.originalImagePath })
-            ExportScope.WHOLE_DOCUMENT -> exportWholeDocument(request, pages.mapNotNull { it.processedImagePath ?: it.originalImagePath })
+            ExportScope.SINGLE_PAGE -> {
+                val page = pages.getOrNull(request.pageIndex)
+                val ref = page?.processedImagePath ?: page?.originalImagePath
+                    ?: return@withContext AppResult.Error(AppError.NotFound("Selected page is missing"))
+                exportSinglePage(request, listOf(ref))
+            }
+            ExportScope.WHOLE_DOCUMENT -> exportWholeDocument(request, pages.map {
+                it.processedImagePath ?: it.originalImagePath
+                    ?: return@withContext AppResult.Error(AppError.NotFound("Missing page image"))
+            })
         }
     }
+
+    /** Render in the chosen order without creating a document or changing the originals. */
+    suspend fun exportCombined(request: ExportRequest, ids: List<String>, range: String = ""): AppResult<ExportPayload> =
+        withContext(dispatchers.io) {
+            val refs = mutableListOf<String>()
+            for (id in ids) {
+                val pages = when (val result = pageRepository.getByDocument(id)) {
+                    is AppResult.Error -> return@withContext result
+                    is AppResult.Success -> result.data.sortedBy { it.pageOrder }
+                }
+                if (pages.isEmpty()) return@withContext AppResult.Error(AppError.NotFound("Document has no pages"))
+                for (page in pages) {
+                    refs += page.processedImagePath ?: page.originalImagePath
+                        ?: return@withContext AppResult.Error(AppError.NotFound("Missing page image"))
+                }
+            }
+            val indexes = parsePageRange(range, refs.size)
+                ?: return@withContext AppResult.Error(AppError.Validation("Check the page range"))
+            exportWholeDocument(request.copy(scope = ExportScope.WHOLE_DOCUMENT), indexes.map { refs[it] })
+        }
 
     private suspend fun exportSinglePage(
         request: ExportRequest,
@@ -69,7 +97,8 @@ class DocumentExportService(
         }
         val watermark = request.watermarkText?.trim()?.takeIf { it.isNotEmpty() }
         val pageBytes = if (watermark != null) {
-            applyDiagonalWatermark(rawBytes, watermark) ?: rawBytes
+            applyDiagonalWatermark(rawBytes, watermark)
+                ?: return AppResult.Error(AppError.Storage("Cannot apply the requested watermark"))
         } else {
             rawBytes
         }
@@ -109,7 +138,8 @@ class DocumentExportService(
             when (val readRes = storageAdapter.read(ref)) {
                 is AppResult.Success -> {
                     val watermarked = if (watermark != null) {
-                        applyDiagonalWatermark(readRes.data, watermark) ?: readRes.data
+                        applyDiagonalWatermark(readRes.data, watermark)
+                            ?: return AppResult.Error(AppError.Storage("Cannot watermark page ${idx + 1}"))
                     } else {
                         readRes.data
                     }
@@ -215,8 +245,7 @@ class DocumentExportService(
             canvas.restore()
 
             ByteArrayOutputStream().use { out ->
-                mutable.compress(Bitmap.CompressFormat.JPEG, 94, out)
-                out.toByteArray()
+                if (mutable.compress(Bitmap.CompressFormat.JPEG, 94, out)) out.toByteArray() else null
             }
         } finally {
             mutable.recycle()
@@ -238,4 +267,20 @@ class DocumentExportService(
             bmp.recycle()
         }
     }
+}
+
+/** Accept one-based page numbers and inclusive ranges. Preserve the first occurrence of each page. */
+fun parsePageRange(input: String, count: Int): List<Int>? {
+    if (count < 1) return null
+    if (input.isBlank()) return (0 until count).toList()
+    val indexes = linkedSetOf<Int>()
+    for (group in input.replace('–', '-').split(',')) {
+        val terms = group.split('-')
+        if (terms.size !in 1..2) return null
+        val first = terms.first().trim().toIntOrNull() ?: return null
+        val last = terms.last().trim().toIntOrNull() ?: return null
+        if (first !in 1..count || last !in first..count) return null
+        for (page in first..last) indexes.add(page - 1)
+    }
+    return indexes.toList()
 }

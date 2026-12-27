@@ -78,9 +78,12 @@ enum class AutoLockTimeout(val durationMillis: Long, val label: String) {
 /**
  * Persisted document list/grid display density preference.
  */
-enum class ViewDensity(val label: String) {
-    COMPACT_LIST("Compact List"),
-    GRID_2COL("2-Col Grid")
+enum class ViewDensity(val label: String, val columns: Int? = null) {
+    COMPACT_LIST("List"),
+    GRID_AUTO("Automatic grid"),
+    GRID_2COL("2 columns", 2),
+    GRID_3COL("3 columns", 3),
+    GRID_4COL("4 columns", 4)
 }
 
 /**

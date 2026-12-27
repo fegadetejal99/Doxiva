@@ -1,5 +1,7 @@
 package com.doxiva.app.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.lifecycle.viewmodel.compose.viewModel
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -39,7 +41,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ContentCut
@@ -49,7 +50,6 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Merge
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
@@ -66,7 +66,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -84,6 +83,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -122,6 +122,18 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 
+private class PdfDraft : androidx.lifecycle.ViewModel() {
+    val bytes = mutableStateOf<ByteArray?>(null)
+    val signatureBytes = mutableStateOf<ByteArray?>(null)
+    val signatureBitmap = mutableStateOf<Bitmap?>(null)
+    val history = mutableStateListOf<ByteArray>()
+    val count = mutableIntStateOf(0)
+    val index = mutableIntStateOf(0)
+    val fileName = mutableStateOf("document.pdf")
+    var saved by mutableStateOf<ByteArray?>(null)
+    var task by mutableStateOf("")
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PdfToolsScreen(
@@ -130,22 +142,24 @@ fun PdfToolsScreen(
     pageRepository: DocumentPageRepository,
     storageAdapter: StorageAdapter,
     pdfService: PdfService,
+    saveToDocs: suspend (ByteArray, String) -> AppResult<String>,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var currentPdfBytes by remember { mutableStateOf<ByteArray?>(null) }
-    val undoHistory = remember { mutableStateListOf<ByteArray>() }
+    val draft = viewModel<PdfDraft> { PdfDraft() }
+    var currentPdfBytes by draft.bytes
+    val undoHistory = draft.history
     val pushUndoSnapshot: (ByteArray) -> Unit = { prev ->
         if (undoHistory.size >= 10) undoHistory.removeAt(0)
         undoHistory.add(prev)
     }
-    var pageCount by remember { mutableIntStateOf(0) }
-    var currentPageIndex by remember { mutableIntStateOf(0) }
-    var outputFileName by remember { mutableStateOf("document.pdf") }
-    var selectedPageSize by remember { mutableStateOf(PdfPageSize.A4) }
-    var selectedQuality by remember { mutableStateOf(PdfQualityPreset.HIGH) }
+    var pageCount by draft.count
+    var currentPageIndex by draft.index
+    var outputFileName by draft.fileName
+    var selectedPageSize by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(PdfPageSize.A4) }
+    var selectedQuality by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(PdfQualityPreset.HIGH) }
     var isWorking by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -155,28 +169,28 @@ fun PdfToolsScreen(
     var showAnnotateDialog by remember { mutableStateOf(false) }
     var showSignatureDialog by remember { mutableStateOf(false) }
     var showPasswordDialog by remember { mutableStateOf(false) }
+    var confirmLibraryCopy by remember { mutableStateOf(false) }
     var showToolsMenu by remember { mutableStateOf(false) }
-    var showShareMenu by remember { mutableStateOf(false) }
     var showPageOptions by remember { mutableStateOf(false) }
 
     // Interactive signature placement state (screen coordinates normalized 0..1)
-    var pendingSignatureBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var pendingSignatureBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var pendingSignaturePageIndex by remember { mutableIntStateOf(0) }
-    var sigX by remember { mutableFloatStateOf(0.56f) }
-    var sigY by remember { mutableFloatStateOf(0.76f) }
-    var sigWidth by remember { mutableFloatStateOf(0.30f) }
-    var sigRotation by remember { mutableFloatStateOf(0f) }
+    var pendingSignatureBytes by draft.signatureBytes
+    var pendingSignatureBitmap by draft.signatureBitmap
+    var pendingSignaturePageIndex by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    var sigX by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0.56f) }
+    var sigY by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0.76f) }
+    var sigWidth by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0.30f) }
+    var sigRotation by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0f) }
     val sigHeight = (sigWidth * 0.42f).coerceIn(0.06f, 0.35f)
     var previewBoxSize by remember { mutableStateOf(IntSize.Zero) }
 
     // Interactive note/annotation placement state (normalized 0..1)
-    var pendingNoteType by remember { mutableStateOf<PdfAnnotationType?>(null) }
-    var pendingNoteText by remember { mutableStateOf("") }
-    var pendingNotePageIndex by remember { mutableIntStateOf(0) }
-    var noteX by remember { mutableFloatStateOf(0.18f) }
-    var noteY by remember { mutableFloatStateOf(0.22f) }
-    var noteWidth by remember { mutableFloatStateOf(0.45f) }
+    var pendingNoteType by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<PdfAnnotationType?>(null) }
+    var pendingNoteText by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var pendingNotePageIndex by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    var noteX by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0.18f) }
+    var noteY by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0.22f) }
+    var noteWidth by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0.45f) }
     val noteHeight = when (pendingNoteType) {
         PdfAnnotationType.HIGHLIGHT -> 0.045f
         PdfAnnotationType.UNDERLINE -> 0.025f
@@ -184,8 +198,8 @@ fun PdfToolsScreen(
     }
 
     // Initial PDF generation from document pages if documentId is passed
-    LaunchedEffect(documentId) {
-        if (documentId == null) return@LaunchedEffect
+    suspend fun generatePdf(rebuild: Boolean) {
+        if (documentId == null) return
         isWorking = true
         errorMessage = null
         val docRes = documentRepository.getById(documentId)
@@ -197,12 +211,15 @@ fun PdfToolsScreen(
                 val bytesRes = storageAdapter.read(ref)
                 (bytesRes as? AppResult.Success)?.data
             }
-            if (images.isNotEmpty()) {
+            if (images.size != pagesRes.data.size || images.isEmpty()) {
+                errorMessage = "Some pages could not be loaded. Check the document before exporting."
+            } else {
                 val created = pdfService.createPdfFromImages(
                     images,
                     PdfCreationOptions(selectedPageSize, selectedQuality)
                 ) { p -> progress = p }
                 if (created is AppResult.Success) {
+                    if (rebuild) currentPdfBytes?.let { pushUndoSnapshot(it) } else draft.saved = created.data
                     currentPdfBytes = created.data
                     pageCount = (pdfService.getPageCount(created.data) as? AppResult.Success)?.data ?: images.size
                     currentPageIndex = 0
@@ -210,8 +227,16 @@ fun PdfToolsScreen(
                     errorMessage = created.error.message
                 }
             }
-        }
+        } else errorMessage = "Unable to load the source document"
         isWorking = false
+    }
+
+    LaunchedEffect(documentId) {
+        if (currentPdfBytes == null) generatePdf(false)
+    }
+
+    suspend fun readPdf(uri: Uri): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
     }
 
     val openPdfLauncher = rememberLauncherForActivityResult(
@@ -221,13 +246,22 @@ fun PdfToolsScreen(
             scope.launch {
                 isWorking = true
                 errorMessage = null
-                val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                }
+                val bytes = readPdf(uri)
+                if (bytes == null) errorMessage = "Could not open PDF"
                 if (bytes != null) {
                     val countRes = pdfService.getPageCount(bytes)
                     if (countRes is AppResult.Success) {
                         currentPdfBytes = bytes
+                        draft.saved = bytes
+                        undoHistory.clear()
+                        outputFileName = "document.pdf"
+                        when (draft.task) {
+                            "Sign" -> showSignatureDialog = true
+                            "Annotate" -> showAnnotateDialog = true
+                            "Split" -> showSplitDialog = true
+                            "Lock" -> showPasswordDialog = true
+                        }
+                        draft.task = ""
                         pageCount = countRes.data
                         currentPageIndex = 0
                         statusMessage = "Loaded PDF (${countRes.data} pages)"
@@ -247,13 +281,16 @@ fun PdfToolsScreen(
             scope.launch {
                 isWorking = true
                 errorMessage = null
-                val byteList = withContext(Dispatchers.IO) {
-                    uris.mapNotNull { uri ->
-                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    }
+                val byteList = uris.mapNotNull { readPdf(it) }
+                if (byteList.size != uris.size) {
+                    errorMessage = "Could not open every PDF"
+                    isWorking = false
+                    return@launch
                 }
                 val merged = pdfService.mergePdfs(byteList) { p -> progress = p }
                 if (merged is AppResult.Success) {
+                    undoHistory.clear()
+                    outputFileName = "Merged.pdf"
                     currentPdfBytes = merged.data
                     pageCount = (pdfService.getPageCount(merged.data) as? AppResult.Success)?.data ?: 0
                     currentPageIndex = 0
@@ -276,11 +313,11 @@ fun PdfToolsScreen(
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.openOutputStream(destUri)?.use { it.write(bytes) }
-                        true
+                        context.contentResolver.openOutputStream(destUri)?.use { it.write(bytes) } != null
                     }.getOrDefault(false)
                 }
                 if (ok) {
+                    draft.saved = bytes
                     statusMessage = "Exported PDF to selected location"
                 } else {
                     errorMessage = "Failed to write exported PDF"
@@ -289,6 +326,62 @@ fun PdfToolsScreen(
         }
     }
 
+    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val placing = pendingNoteType != null || pendingSignatureBitmap != null
+    fun guard(action: () -> Unit) {
+        if (isWorking) return
+        if (placing || currentPdfBytes !== draft.saved) pendingAction = action else action()
+    }
+    BackHandler { guard(onBack) }
+    pendingAction?.let { action ->
+        AlertDialog(
+            onDismissRequest = { pendingAction = null },
+            title = { Text("Unsaved PDF changes") },
+            text = { Text(if (placing) "Apply the pending edit before saving, or discard your changes."
+                else "Save a PDF copy before leaving? Your original document stays unchanged.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingAction = null
+                    if (!placing) exportSafLauncher.launch(outputFileName)
+                }) { Text(if (placing) "Keep editing" else "Save a copy") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingAction = null
+                    pendingSignatureBitmap = null
+                    pendingSignatureBytes = null
+                    pendingNoteType = null
+                    action()
+                }) { Text("Discard", color = MaterialTheme.colorScheme.error) }
+            }
+        )
+    }
+    if (confirmLibraryCopy) {
+        AlertDialog(
+            onDismissRequest = { confirmLibraryCopy = false },
+            title = { Text("Save a copy to Docs?") },
+            text = { Text("Each PDF page becomes an image in a new document. Use Save to keep the original PDF format.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLibraryCopy = false
+                    val bytes = currentPdfBytes ?: return@TextButton
+                    scope.launch {
+                        isWorking = true
+                        try {
+                            when (val result = saveToDocs(bytes, outputFileName)) {
+                                is AppResult.Success -> {
+                                    draft.saved = bytes
+                                    statusMessage = "Saved a copy to Docs"
+                                }
+                                is AppResult.Error -> errorMessage = result.error.message
+                            }
+                        } finally { isWorking = false }
+                    }
+                }) { Text("Save copy") }
+            },
+            dismissButton = { TextButton(onClick = { confirmLibraryCopy = false }) { Text("Cancel") } }
+        )
+    }
     val previewBitmap by produceState<Bitmap?>(
         initialValue = null,
         currentPdfBytes,
@@ -317,7 +410,7 @@ fun PdfToolsScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { guard(onBack) }) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -338,38 +431,13 @@ fun PdfToolsScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = "Undo last edit")
                     }
-                    IconButton(
-                        enabled = currentPdfBytes != null && !isWorking,
-                        onClick = { showShareMenu = true }
-                    ) {
-                        Icon(Icons.Outlined.Share, contentDescription = "Share or save PDF")
-                        DropdownMenu(
-                            expanded = showShareMenu,
-                            onDismissRequest = { showShareMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Share PDF") },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.Share, contentDescription = null)
-                                },
-                                onClick = {
-                                    showShareMenu = false
-                                    val bytes = currentPdfBytes ?: return@DropdownMenuItem
-                                    sharePdfViaIntent(context, bytes, outputFileName)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Save to Device…") },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.Save, contentDescription = null)
-                                },
-                                onClick = {
-                                    showShareMenu = false
-                                    val safeName = outputFileName.trim().ifEmpty { "document.pdf" }
-                                    exportSafLauncher.launch(safeName)
-                                }
-                            )
-                        }
+                    if (currentPdfBytes != null) {
+                        TextButton(enabled = !isWorking && !placing, onClick = {
+                            exportSafLauncher.launch(outputFileName)
+                        }) { Text("Save") }
+                        IconButton(enabled = !isWorking && !placing, onClick = {
+                            currentPdfBytes?.let { sharePdfViaIntent(context, it, outputFileName) }
+                        }) { Icon(Icons.Outlined.Share, "Share PDF") }
                     }
                     IconButton(onClick = { showToolsMenu = true }) {
                         Icon(Icons.Outlined.MoreVert, contentDescription = "More tools")
@@ -377,18 +445,22 @@ fun PdfToolsScreen(
                             expanded = showToolsMenu,
                             onDismissRequest = { showToolsMenu = false }
                         ) {
+                            if (currentPdfBytes != null) DropdownMenuItem(
+                                text = { Text("Save a copy to Docs") }, enabled = !isWorking && !placing,
+                                onClick = { showToolsMenu = false; confirmLibraryCopy = true }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Open PDF") },
                                 onClick = {
                                     showToolsMenu = false
-                                    openPdfLauncher.launch(arrayOf("application/pdf"))
+                                    guard { draft.task = ""; openPdfLauncher.launch(arrayOf("application/pdf")) }
                                 }
                             )
                             DropdownMenuItem(
                                 text = { Text("Merge PDFs") },
                                 onClick = {
                                     showToolsMenu = false
-                                    mergePdfsLauncher.launch(arrayOf("application/pdf"))
+                                    guard { draft.task = ""; mergePdfsLauncher.launch(arrayOf("application/pdf")) }
                                 }
                             )
                             HorizontalDivider()
@@ -438,18 +510,22 @@ fun PdfToolsScreen(
                             )
                             DropdownMenuItem(
                                 enabled = currentPdfBytes != null && !isWorking,
-                                text = { Text("Split") },
+                                text = { Text("Compress PDF") },
                                 onClick = {
                                     showToolsMenu = false
-                                    showSplitDialog = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                enabled = currentPdfBytes != null && !isWorking,
-                                text = { Text("Password Protect") },
-                                onClick = {
-                                    showToolsMenu = false
-                                    showPasswordDialog = true
+                                    val bytes = currentPdfBytes ?: return@DropdownMenuItem
+                                    scope.launch {
+                                        isWorking = true
+                                        when (val result = pdfService.compressPdf(bytes, PdfQualityPreset.COMPACT)) {
+                                            is AppResult.Success -> {
+                                                pushUndoSnapshot(bytes)
+                                                currentPdfBytes = result.data
+                                                statusMessage = "Compressed • Save to keep a copy"
+                                            }
+                                            is AppResult.Error -> errorMessage = result.error.message
+                                        }
+                                        isWorking = false
+                                    }
                                 }
                             )
                             DropdownMenuItem(
@@ -463,13 +539,15 @@ fun PdfToolsScreen(
                                         isWorking = true
                                         val res = pdfService.exportPagesAsImages(bytes, asPng = false)
                                         if (res is AppResult.Success) {
+                                            var saved = 0
                                             res.data.forEachIndexed { idx, imgBytes ->
                                                 val ref = DocumentStorageLayout.documentPdfRef(docKey, "page_${idx + 1}.jpg")
                                                 ByteArrayInputStream(imgBytes).use {
-                                                    storageAdapter.save(ref, it, overwrite = true)
+                                                    if (storageAdapter.save(ref, it, overwrite = true) is AppResult.Success) saved++
                                                 }
                                             }
-                                            statusMessage = "Exported ${res.data.size} JPGs"
+                                            if (saved == res.data.size) statusMessage = "Exported $saved JPGs"
+                                            else errorMessage = "Only $saved of ${res.data.size} JPGs saved"
                                         } else if (res is AppResult.Error) {
                                             errorMessage = res.error.message
                                         }
@@ -478,7 +556,7 @@ fun PdfToolsScreen(
                                 }
                             )
                             HorizontalDivider()
-                            DropdownMenuItem(
+                            if (documentId != null) DropdownMenuItem(
                                 text = { Text(if (showPageOptions) "Hide Size & Quality" else "Size & Quality") },
                                 onClick = {
                                     showToolsMenu = false
@@ -541,7 +619,10 @@ fun PdfToolsScreen(
                     .fillMaxWidth()
                     .weight(1f)
                     .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
-                    .onSizeChanged { previewBoxSize = it },
+                    .onSizeChanged { previewBoxSize = it }
+                    .verticalPageDrag(currentPageIndex, pageCount, !placing && !isWorking) {
+                        currentPageIndex = it
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 if (previewBitmap != null) {
@@ -694,20 +775,30 @@ fun PdfToolsScreen(
                         }
                     }
                 } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Outlined.PictureAsPdf,
-                            contentDescription = null,
-                            modifier = Modifier.size(48.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.height(DoxivaSpacing.xs))
-                        Text(
-                            "Open or generate a PDF to preview",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    if (!isWorking && currentPdfBytes == null) {
+                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("PDF tools", style = MaterialTheme.typography.headlineMedium)
+                            Text("Choose a task, then select a PDF from your device.")
+                            Button(onClick = {
+                                draft.task = ""
+                                openPdfLauncher.launch(arrayOf("application/pdf"))
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Open PDF") }
+                            OutlinedButton(onClick = { mergePdfsLauncher.launch(arrayOf("application/pdf")) },
+                                modifier = Modifier.fillMaxWidth()) { Text("Merge PDFs") }
+                            listOf("Sign", "Annotate", "Split", "Lock").chunked(2).forEach { pair ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    pair.forEach { label ->
+                                        OutlinedButton(onClick = {
+                                            draft.task = label
+                                            openPdfLauncher.launch(arrayOf("application/pdf"))
+                                        }, modifier = Modifier.weight(1f)) { Text(label) }
+                                    }
+                                }
+                            }
+                            Text("Open a PDF for compression, page rotation or JPG export. For images, use Import images in Docs.")
+                        }
+                    } else if (!isWorking) Text("Preview unavailable")
                 }
             }
 
@@ -843,6 +934,7 @@ fun PdfToolsScreen(
                     horizontalArrangement = Arrangement.spacedBy(DoxivaSpacing.xs),
                     verticalArrangement = Arrangement.spacedBy(DoxivaSpacing.xs)
                 ) {
+                    Text("Rebuild from the original pages. This replaces the current PDF and edits.")
                     PdfPageSize.entries.forEach { size ->
                         FilterChip(
                             selected = selectedPageSize == size,
@@ -857,11 +949,16 @@ fun PdfToolsScreen(
                             label = { Text(q.name) }
                         )
                     }
+                    TextButton(enabled = !isWorking && !placing, onClick = {
+                        guard {
+                            showPageOptions = false
+                            scope.launch { generatePdf(true) }
+                        }
+                    }) { Text("Rebuild PDF") }
                 }
             }
 
-            // Clean uniform 5-tool strip
-            Surface(
+            if (currentPdfBytes != null) Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                 modifier = Modifier.fillMaxWidth()
@@ -925,6 +1022,7 @@ fun PdfToolsScreen(
                             isWorking = true
                             val res = pdfService.splitPdf(bytes, PdfSplitRange(s, e))
                             if (res is AppResult.Success) {
+                                pushUndoSnapshot(bytes)
                                 currentPdfBytes = res.data
                                 pageCount = (pdfService.getPageCount(res.data) as? AppResult.Success)?.data ?: 0
                                 currentPageIndex = 0
@@ -1035,6 +1133,7 @@ fun PdfToolsScreen(
                             isWorking = true
                             val res = pdfService.protectPdf(bytes, userPassword = password)
                             if (res is AppResult.Success) {
+                                pushUndoSnapshot(bytes)
                                 currentPdfBytes = res.data
                                 statusMessage = "Password protection applied"
                             } else if (res is AppResult.Error) {
@@ -1307,7 +1406,7 @@ private fun renderStrokesToPng(strokes: List<List<Offset>>): ByteArray {
     return out.toByteArray()
 }
 
-private suspend fun renderPdfPagePreview(
+internal suspend fun renderPdfPagePreview(
     context: Context,
     pdfBytes: ByteArray,
     pageIndex: Int
@@ -1345,4 +1444,23 @@ private fun sharePdfViaIntent(context: Context, pdfBytes: ByteArray, fileName: S
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(intent, "Share PDF"))
+}
+
+// Keep the PDF fixed while placing annotations. Outside placement, one drag
+// turns one page without rendering extra copies of the PDF.
+internal fun Modifier.verticalPageDrag(
+    index: Int, count: Int, enabled: Boolean = true, onPage: (Int) -> Unit
+): Modifier {
+    if (!enabled || count < 2) return this
+    return pointerInput(index, count) {
+        val threshold = 40.dp.toPx()
+        var distance = 0f
+        detectVerticalDragGestures(
+            onDragStart = { distance = 0f },
+            onDragEnd = {
+                if (distance <= -threshold && index < count - 1) onPage(index + 1)
+                if (distance >= threshold && index > 0) onPage(index - 1)
+            }
+        ) { _, delta -> distance += delta }
+    }
 }

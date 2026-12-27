@@ -14,7 +14,7 @@ enum class PdfPageSize(val widthPt: Float?, val heightPt: Float?) {
  * Compression & quality presets for PDF generation and compression.
  */
 enum class PdfQualityPreset(val jpegQuality: Int, val scaleFactor: Float) {
-    HIGH(jpegQuality = 92, scaleFactor = 1.0f),
+    HIGH(jpegQuality = 96, scaleFactor = 1.0f),
     MEDIUM(jpegQuality = 78, scaleFactor = 0.85f),
     COMPACT(jpegQuality = 58, scaleFactor = 0.65f)
 }

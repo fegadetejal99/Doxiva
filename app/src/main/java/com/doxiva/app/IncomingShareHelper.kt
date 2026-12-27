@@ -70,7 +70,8 @@ object IncomingShareHelper {
         container: AppContainer,
         uris: List<Uri>,
         folderId: String? = null,
-        defaultTitlePrefix: String = "Imported"
+        defaultTitlePrefix: String = "Imported",
+        titleOverride: String? = null
     ): AppResult<Document> = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) {
             return@withContext AppResult.Error(AppError.Validation("No files selected"))
@@ -98,7 +99,9 @@ object IncomingShareHelper {
                                 drafts.add(
                                     CapturedPageDraft(
                                         sourceUri = Uri.fromFile(pageFile).toString(),
-                                        extension = "jpg"
+                                        extension = "jpg",
+                                        processingSettings = if (titleOverride == null) com.doxiva.core.model.ImageProcessingSettings()
+                                            else com.doxiva.core.model.ImageProcessingSettings.original()
                                     )
                                 )
                             }
@@ -110,14 +113,14 @@ object IncomingShareHelper {
                 }
             }
 
-            if (drafts.isEmpty()) {
+            if (drafts.isEmpty() || errors.isNotEmpty()) {
                 return@withContext AppResult.Error(
                     AppError.Validation(errors.firstOrNull() ?: "Unable to import selected files")
                 )
             }
 
             val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
-            val title = suggestedTitle ?: "$defaultTitlePrefix $stamp"
+            val title = titleOverride ?: suggestedTitle ?: "$defaultTitlePrefix $stamp"
             sessionManager.setTitle(title)
             sessionManager.addPages(drafts)
             sessionManager.saveSession(defaultTitle = title, folderId = folderId)

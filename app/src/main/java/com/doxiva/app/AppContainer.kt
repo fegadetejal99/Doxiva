@@ -1,5 +1,6 @@
 package com.doxiva.app
 
+import androidx.room.withTransaction
 import android.content.Context
 import com.doxiva.core.common.AndroidAppLogger
 import com.doxiva.core.common.AppLogger
@@ -139,7 +140,8 @@ class AppContainer(context: Context) {
             pageRepository = documentPageRepository,
             documentDao = database.documentDao(),
             folderDao = database.folderDao(),
-            storageCoordinator = documentStorageCoordinator
+            storageCoordinator = documentStorageCoordinator,
+            transaction = { block -> database.withTransaction { block() } }
         )
     }
 

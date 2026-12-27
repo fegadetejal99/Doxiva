@@ -79,6 +79,42 @@ object DocumentQuadDetector {
         val dy: Float
     )
 
+    /** Pick only the page under a tap in the oriented preview. Never substitute a neighbouring page. */
+    fun detectAt(pixels: IntArray, width: Int, height: Int, point: NormalizedPoint): DocumentQuad? {
+        if (width < 32 || height < 32 || pixels.size < width * height) return null
+        val grid = downsampleArgb(pixels, width, height, 256)
+        val w = grid.w
+        val h = grid.h
+        val target = Pt(point.x * w, point.y * h)
+        val edges = computeMultiChannelSobelEdges(grid.luma, grid.cb, grid.cr, w, h)
+        val candidates = mutableListOf<Candidate>()
+        val (distance, border) = computeBorderColorDistance(grid.r!!, grid.g!!, grid.b!!, w, h)
+        val masks = mutableListOf(thresholdMask(distance, max(24f, robustSpread(border) * 2.5f)))
+        for (channel in listOfNotNull(grid.luma, grid.cb, grid.cr)) {
+            val split = computeOtsuThreshold(channel)
+            if (split.separation < 12f) continue
+            masks += BooleanArray(w*h) { channel[it] > split.threshold }
+            masks += BooleanArray(w*h) { channel[it] <= split.threshold }
+        }
+        for (mask in masks) {
+            addMaskCandidate(candidates, mask, w, h, edges, grid.luma, grid.cb, grid.cr, false, target)
+        }
+        val best = candidates.distinctBy { it.quad }.mapNotNull { candidate ->
+            val points = candidate.quad.map { Pt(it.x * width / w, it.y * height / h) }
+            refineBoundary(points, pixels, width, height, candidate.score)
+        }.filter { candidate ->
+            candidate.quad.indices.all { i ->
+                val a = candidate.quad[i]
+                val b = candidate.quad[(i + 1) % 4]
+                (b.x - a.x) * (point.y * height - a.y) >= (b.y - a.y) * (point.x * width - a.x)
+            }
+        }.maxByOrNull { it.score } ?: return null
+        val q = alignToPaper(best.quad, pixels, width, height).map {
+            NormalizedPoint(it.x / width, it.y / height).clamped()
+        }
+        return DocumentQuad(q[0], q[1], q[2], q[3])
+    }
+
     fun detectFromArgb(pixels: IntArray, width: Int, height: Int): DocumentQuad {
         if (width < 16 || height < 16 || pixels.size < width * height) {
             return DocumentQuad.DEFAULT_FULL_FRAME
@@ -114,13 +150,22 @@ object DocumentQuadDetector {
                 } < 60
             } >= 12
         }
-        if (continuous.isEmpty()) return full
+        // A narrow strip of desk between a sheet and the frame can itself
+        // look rectangular. Require two independent page edges before replacing it.
+        val peripheral = inner.all { it.x < width * .3f } || inner.all { it.x > width * .7f } ||
+            inner.all { it.y < height * .3f } || inner.all { it.y > height * .7f }
+        if (continuous.isEmpty() && !peripheral) return full
         val extended = partialBoundary(pixels, width, height)
         val retained = extended.frameEdges()
-        if (retained.size !in 1..2 || retained.size != continuous.size) return full
+        if (retained.size !in 1..2) return full
+        if (peripheral) return extended
         val outer = points(extended)
         val tolerance = max(width, height) * 0.018f
-        if (matchingSides(inner, outer, tolerance) < 4 - retained.size ||
+        val matches = matchingSides(inner, outer, tolerance)
+        // Two parallel lines of print can bound a false crop across the page.
+        if (matches >= 2 && continuous.any { (it + 2) % 4 in continuous } &&
+            polygonArea(outer) > polygonArea(inner) * 1.15f) return extended
+        if (retained.size != continuous.size || matches < 4 - retained.size ||
             polygonArea(outer) < polygonArea(inner) * 1.08f) return full
         val sideNames = listOf("top", "right", "bottom", "left")
         return if (continuous.all { sideNames[it] in retained }) extended else full
@@ -734,12 +779,13 @@ object DocumentQuadDetector {
         luma: FloatArray,
         cb: FloatArray?,
         cr: FloatArray?,
-        preferTight: Boolean
+        preferTight: Boolean,
+        target: Pt? = null
     ) {
         // Closing FIRST fills dark text lines, photos, and logos inside the page so opening
         // doesn't punch a giant hole in text-heavy documents; opening then breaks thin bridges.
         val cleaned = morphOpen(morphClose(rawMask, w, h), w, h)
-        val blob = findBestDocumentBlob(cleaned, w, h, requireCenter = preferTight) ?: return
+        val blob = findBestDocumentBlob(cleaned, w, h, requireCenter = preferTight, target = target) ?: return
         val boundary = extractBoundaryPoints(blob.mask, w, h)
         if (boundary.size < 12) return
 
@@ -774,7 +820,8 @@ object DocumentQuadDetector {
         mask: BooleanArray,
         w: Int,
         h: Int,
-        requireCenter: Boolean
+        requireCenter: Boolean,
+        target: Pt?
     ): Blob? {
         val total = w * h
         val minArea = (total * MIN_QUAD_AREA_RATIO).toInt()
@@ -846,6 +893,7 @@ object DocumentQuadDetector {
 
             if (area < minArea || area > maxArea) continue
             if (requireCenter && !containsCenter) continue
+            if (target != null && (target.x < minX || target.x > maxX || target.y < minY || target.y > maxY)) continue
 
             val borderTouchCount =
                 (if (topTouch > w * 0.25f) 1 else 0) +

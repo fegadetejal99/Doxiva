@@ -244,32 +244,35 @@ class GoogleDriveStorageAdapter(
             }
 
             val query = URLEncoder.encode("'$parentId' in parents and trashed = false", "UTF-8")
-            val url = "$DRIVE_API_BASE/files?q=$query&fields=files(id,name,mimeType,size,modifiedTime)"
-            when (val res = executeWithAuth("GET", url)) {
-                is AppResult.Success -> {
-                    val json = JSONObject(String(res.data.body, Charsets.UTF_8))
-                    val files = json.optJSONArray("files") ?: JSONArray()
-                    val list = buildList {
-                        for (i in 0 until files.length()) {
-                            val obj = files.getJSONObject(i)
-                            val name = obj.getString("name")
-                            val ref = if (normalizedDir.isEmpty()) name else "$normalizedDir/$name"
-                            val isDir = obj.optString("mimeType") == FOLDER_MIME_TYPE
-                            add(
-                                StoredObjectInfo(
-                                    reference = ref,
-                                    provider = provider,
-                                    sizeBytes = obj.optString("size", "0").toLongOrNull() ?: 0L,
-                                    modifiedAt = System.currentTimeMillis(),
-                                    isDirectory = isDir
-                                )
-                            )
-                        }
-                    }
-                    AppResult.Success(list)
+            val entries = mutableListOf<Pair<StoredObjectInfo, String>>()
+            var token = ""
+            do {
+                val url = "$DRIVE_API_BASE/files?q=$query&pageSize=1000&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)" +
+                    if (token.isEmpty()) "" else "&pageToken=" + URLEncoder.encode(token, "UTF-8")
+                val res = executeWithAuth("GET", url)
+                if (res is AppResult.Error) return@withContext res
+                val json = JSONObject(String((res as AppResult.Success).data.body, Charsets.UTF_8))
+                val files = json.optJSONArray("files") ?: JSONArray()
+                for (i in 0 until files.length()) {
+                    val obj = files.getJSONObject(i)
+                    val name = obj.getString("name")
+                    if (name in listOf(".", "..") || name.isBlank() || '/' in name || '\\' in name) continue
+                    val ref = if (normalizedDir.isEmpty()) name else "$normalizedDir/$name"
+                    entries += StoredObjectInfo(ref, provider, obj.optLong("size", 0L), System.currentTimeMillis(),
+                        obj.optString("mimeType") == FOLDER_MIME_TYPE) to obj.getString("id")
                 }
-                is AppResult.Error -> res
+                token = json.optString("nextPageToken")
+            } while (token.isNotEmpty())
+            for ((ref, matches) in entries.groupBy { it.first.reference }) {
+                if (ref != "documents" && !ref.startsWith("documents/")) continue
+                val known = mappingStore.getByLocalReference(ref)
+                if (matches.size > 1 || known != null && known.remoteFileId != matches.single().second) {
+                    return@withContext AppResult.Error(AppError.Validation("Ambiguous Drive backup. Check the selected account and duplicate names."))
+                }
+                if (known == null) mappingStore.upsert(RemoteFileMapping(localReference = ref,
+                    documentId = extractDocumentId(ref), remoteFileId = matches.single().second, remoteParentId = parentId))
             }
+            AppResult.Success(entries.map { it.first })
         }
 
     override suspend fun createFolder(folderReference: String): AppResult<StoredObjectInfo> =
@@ -392,7 +395,7 @@ class GoogleDriveStorageAdapter(
         val mapping = mappingStore.getByLocalReference(normalized)
             ?: return@withContext AppResult.Error(AppError.NotFound("No Drive mapping for $normalized"))
 
-        val url = "$DRIVE_API_BASE/files/${mapping.remoteFileId}?fields=id,name,mimeType,size"
+        val url = "$DRIVE_API_BASE/files/${mapping.remoteFileId}?fields=id,name,mimeType,size,modifiedTime"
         when (val res = executeWithAuth("GET", url)) {
             is AppResult.Success -> {
                 val json = JSONObject(String(res.data.body, Charsets.UTF_8))
@@ -401,7 +404,7 @@ class GoogleDriveStorageAdapter(
                         reference = normalized,
                         provider = provider,
                         sizeBytes = json.optString("size", "0").toLongOrNull() ?: 0L,
-                        modifiedAt = System.currentTimeMillis(),
+                        modifiedAt = runCatching { java.time.Instant.parse(json.getString("modifiedTime")).toEpochMilli() }.getOrDefault(0L),
                         isDirectory = json.optString("mimeType") == FOLDER_MIME_TYPE
                     )
                 )

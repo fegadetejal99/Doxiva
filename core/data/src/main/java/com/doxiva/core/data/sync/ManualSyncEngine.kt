@@ -30,6 +30,13 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.security.MessageDigest
 import java.util.UUID
+import androidx.room.withTransaction
+import com.doxiva.core.database.DoxivaDatabase
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Reliable, idempotent manual synchronization engine between [localStorage] and [remoteStorage] (Google Drive).
@@ -48,8 +55,23 @@ class ManualSyncEngine(
     private val syncStatusDao: SyncStatusDao,
     private val syncLogDao: SyncLogDao,
     private val managementCoordinator: DocumentManagementCoordinator,
-    private val dispatchers: DispatcherProvider = DefaultDispatcherProvider()
+    private val dispatchers: DispatcherProvider = DefaultDispatcherProvider(),
+    private val database: DoxivaDatabase? = null
 ) : SyncService {
+
+    private val lock = Mutex()
+
+    private suspend fun <T> serialized(block: suspend () -> AppResult<T>): AppResult<T> = withContext(dispatchers.io) {
+        lock.withLock {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppResult.Error(AppError.Storage("Drive transfer failed. Check your account, storage and connection.", e))
+            }
+        }
+    }
 
     override val isAvailable: Boolean = true
 
@@ -82,16 +104,14 @@ class ManualSyncEngine(
             is AppResult.Error -> res
         }
 
-    override suspend fun syncNow(): AppResult<SyncSummary> = withContext(dispatchers.io) {
+    override suspend fun syncNow(): AppResult<SyncSummary> = serialized {
         recoverInterruptedTransfers()
 
         var uploaded = 0
-        var downloaded = 0
-        var deleted = 0
         var conflicts = 0
         var failed = 0
 
-        // 1. Local -> Remote uploads & soft-delete propagation
+        // Upload only active records. Restoration is a separate user action.
         val allActive = documentDao.getAllActive()
         for (entity in allActive) {
             val docId = entity.id
@@ -125,7 +145,7 @@ class ManualSyncEngine(
                     entity.updatedAt > (existingRecord.lastSyncedAt ?: 0L)
                 ) {
                     markStatus(docId, SyncStatus.CONFLICT, localChecksum, "Modified both locally and on Google Drive")
-                    logSync(docId, "CONFLICT", "CONFLICT", "Conflict detected for ${entity.title}")
+                    logSync(docId, "CONFLICT", "CONFLICT", "Conflicting versions detected")
                     conflicts++
                     continue
                 }
@@ -150,10 +170,10 @@ class ManualSyncEngine(
                     )
                 )
                 documentDao.upsert(entity.copy(syncStatus = SyncStatus.SYNCED, lastSyncedAt = now))
-                logSync(docId, "UPLOAD", "SYNCED", "Uploaded ${entity.title}")
+                logSync(docId, "UPLOAD", "SYNCED", "Document uploaded")
                 uploaded++
             } else {
-                val msg = (uploadOk as AppResult.Error).error.message
+                val msg = "Upload failed. Check the connection and available storage."
                 markStatus(docId, SyncStatus.FAILED, localChecksum, msg)
                 documentDao.upsert(entity.copy(syncStatus = SyncStatus.FAILED))
                 logSync(docId, "UPLOAD", "FAILED", msg)
@@ -161,47 +181,32 @@ class ManualSyncEngine(
             }
         }
 
-        // 2. Propagate local soft-deletes for previously synced documents
-        val deletedList = syncStatusDao.getByStatus(SyncStatus.SYNCED.name)
-        for (record in deletedList) {
-            val doc = documentDao.getById(record.documentId)
-            if (doc != null && doc.isDeleted) {
-                val pages = (pageRepository.getByDocument(doc.id) as? AppResult.Success)?.data.orEmpty()
-                pages.forEach { p ->
-                    p.originalImagePath?.let { remoteStorage.delete(it) }
-                    p.processedImagePath?.let { remoteStorage.delete(it) }
-                }
-                logSync(doc.id, "DELETE_REMOTE", "SYNCED", "Removed deleted document ${doc.title} from Drive")
-                deleted++
-            }
-        }
-
-        // 3. Remote -> Local discovery of new cloud documents
-        val remoteDocsRes = remoteStorage.list("documents")
-        if (remoteDocsRes is AppResult.Success) {
-            for (remoteFolder in remoteDocsRes.data.filter { it.isDirectory }) {
-                val remoteDocId = remoteFolder.reference.substringAfterLast('/')
-                if (documentDao.getById(remoteDocId) == null) {
-                    val dlRes = downloadNewRemoteDocument(remoteDocId)
-                    if (dlRes is AppResult.Success) {
-                        downloaded++
-                    } else if (dlRes is AppResult.Error) {
-                        logSync(remoteDocId, "DOWNLOAD", "FAILED", dlRes.error.message)
-                        failed++
-                    }
-                }
-            }
-        }
-
+        // A local trash operation must never permanently erase a backup.
         AppResult.Success(
             SyncSummary(
                 uploadedCount = uploaded,
-                downloadedCount = downloaded,
-                deletedCount = deleted,
+                downloadedCount = 0,
+                deletedCount = 0,
                 conflictCount = conflicts,
                 failedCount = failed
             )
         )
+    }
+
+    override suspend fun restoreMissing(): AppResult<Int> = serialized {
+        val root = remoteStorage.list("")
+        if (root is AppResult.Error) return@serialized root
+        val available = remoteStorage.list("documents")
+        if (available is AppResult.Error) return@serialized available
+        var count = 0
+        for (folder in (available as AppResult.Success).data.filter { it.isDirectory }) {
+            val id = folder.reference.substringAfterLast('/')
+            if (!id.matches(Regex("[A-Za-z0-9_-]{1,160}")) || documentDao.getById(id) != null) continue
+            val result = downloadNewRemoteDocument(id)
+            if (result is AppResult.Error) return@serialized result
+            if (documentDao.getById(id) != null) count++
+        }
+        AppResult.Success(count)
     }
 
     override suspend fun getConflicts(): AppResult<List<SyncConflict>> = withContext(dispatchers.io) {
@@ -222,15 +227,15 @@ class ManualSyncEngine(
     override suspend fun resolveConflict(
         documentId: String,
         choice: ConflictResolutionChoice
-    ): AppResult<Unit> = withContext(dispatchers.io) {
+    ): AppResult<Unit> = serialized {
         val doc = documentDao.getById(documentId)
-            ?: return@withContext AppResult.Error(AppError.NotFound("Document $documentId not found"))
+            ?: return@serialized AppResult.Error(AppError.NotFound("Document $documentId not found"))
         val pages = (pageRepository.getByDocument(documentId) as? AppResult.Success)?.data.orEmpty()
 
         when (choice) {
             ConflictResolutionChoice.KEEP_LOCAL -> {
                 val up = uploadDocumentPagesWithRetry(documentId, pages)
-                if (up is AppResult.Error) return@withContext up
+                if (up is AppResult.Error) return@serialized up
                 val now = System.currentTimeMillis()
                 markStatus(documentId, SyncStatus.SYNCED, computeDocumentChecksum(pages), null, now)
                 documentDao.upsert(doc.copy(syncStatus = SyncStatus.SYNCED, lastSyncedAt = now))
@@ -239,7 +244,7 @@ class ManualSyncEngine(
 
             ConflictResolutionChoice.KEEP_REMOTE -> {
                 val dl = overwriteLocalWithRemote(pages)
-                if (dl is AppResult.Error) return@withContext dl
+                if (dl is AppResult.Error) return@serialized dl
                 val now = System.currentTimeMillis()
                 markStatus(documentId, SyncStatus.SYNCED, computeDocumentChecksum(pages), null, now)
                 documentDao.upsert(doc.copy(syncStatus = SyncStatus.SYNCED, lastSyncedAt = now))
@@ -248,9 +253,9 @@ class ManualSyncEngine(
 
             ConflictResolutionChoice.KEEP_BOTH -> {
                 val copyRes = managementCoordinator.copyDocument(documentId)
-                if (copyRes is AppResult.Error) return@withContext copyRes
+                if (copyRes is AppResult.Error) return@serialized copyRes
                 val dl = overwriteLocalWithRemote(pages)
-                if (dl is AppResult.Error) return@withContext dl
+                if (dl is AppResult.Error) return@serialized dl
                 val now = System.currentTimeMillis()
                 markStatus(documentId, SyncStatus.SYNCED, computeDocumentChecksum(pages), null, now)
                 documentDao.upsert(doc.copy(syncStatus = SyncStatus.SYNCED, lastSyncedAt = now))
@@ -300,6 +305,13 @@ class ManualSyncEngine(
                 }
             }
         }
+        // Publish the page order last. Drive listing order is unspecified and can
+        // include old page directories from before a reordering or removal.
+        val index = JSONObject().put("version", 1).put("pages", JSONArray(pages.sortedBy { it.pageOrder }.map { it.id }))
+        val indexResult = index.toString().byteInputStream().use {
+            remoteStorage.save("documents/$documentId/pages.json", it, overwrite = true)
+        }
+        if (indexResult is AppResult.Error) return indexResult
         return AppResult.Success(Unit)
     }
 
@@ -318,36 +330,54 @@ class ManualSyncEngine(
     }
 
     private suspend fun downloadNewRemoteDocument(remoteDocId: String): AppResult<Unit> {
+        val parent = remoteStorage.list("documents/$remoteDocId")
+        if (parent is AppResult.Error) return parent
         val pagesDir = "documents/$remoteDocId/pages"
         val listedPages = remoteStorage.list(pagesDir)
         if (listedPages is AppResult.Error) return listedPages
-        val pageDirs = (listedPages as AppResult.Success).data.filter { it.isDirectory }
+        val folders = (listedPages as AppResult.Success).data.filter { it.isDirectory }
+        val indexRef = "documents/$remoteDocId/pages.json"
+        val invalid = AppResult.Error(AppError.Validation("Incomplete or conflicting Drive backup"))
+        val pageDirs = if ((parent as AppResult.Success).data.any { it.reference == indexRef }) {
+            val index = remoteStorage.read(indexRef)
+            if (index is AppResult.Error) return index
+            val json = JSONObject((index as AppResult.Success).data.toString(Charsets.UTF_8))
+            if (json.optInt("version") != 1) return invalid
+            val order = json.getJSONArray("pages")
+            val ids = List(order.length()) { order.getString(it) }
+            if (ids.isEmpty() || ids.toSet().size != ids.size) return invalid
+            val byRef = folders.associateBy { it.reference }
+            ids.map { byRef["$pagesDir/$it"] ?: return invalid }
+        } else folders
         if (pageDirs.isEmpty()) return AppResult.Success(Unit)
 
         val now = System.currentTimeMillis()
         val downloadedPages = mutableListOf<DocumentPage>()
         pageDirs.forEachIndexed { idx, dir ->
             val pageId = dir.reference.substringAfterLast('/')
-            val filesInPage = (remoteStorage.list(dir.reference) as? AppResult.Success)?.data.orEmpty()
-            val origRemote = filesInPage.firstOrNull { it.reference.contains("original.") }
-            if (origRemote != null) {
-                val bytesRes = remoteStorage.read(origRemote.reference)
-                if (bytesRes is AppResult.Success) {
-                    val ext = origRemote.reference.substringAfterLast('.', "jpg")
-                    val localRef = DocumentStorageLayout.originalPageRef(remoteDocId, pageId, ext)
-                    ByteArrayInputStream(bytesRes.data).use { localStorage.save(localRef, it, overwrite = true) }
-                    downloadedPages.add(
-                        DocumentPage(
-                            id = pageId,
-                            documentId = remoteDocId,
-                            pageOrder = idx + 1,
-                            storageProvider = StorageProvider.LOCAL,
-                            originalImagePath = localRef,
-                            createdAt = now
-                        )
-                    )
+            if (!pageId.matches(Regex("[A-Za-z0-9_-]{1,160}"))) return invalid
+            val entries = remoteStorage.list(dir.reference)
+            if (entries is AppResult.Error) return entries
+            val files = (entries as AppResult.Success).data
+            val original = files.singleOrNull { it.reference.substringAfterLast('/').startsWith("original.") } ?: return invalid
+            val processed = files.singleOrNull { it.reference.substringAfterLast('/').startsWith("processed.") }
+            for (file in listOfNotNull(original, processed)) {
+                val ref = file.reference
+                if (!ref.substringAfterLast('.').lowercase().matches(Regex("jpg|jpeg|png|webp"))) return invalid
+                val remote = remoteStorage.read(ref)
+                if (remote is AppResult.Error) return remote
+                val bytes = (remote as AppResult.Success).data
+                if ((localStorage.exists(ref) as? AppResult.Success)?.data == true) {
+                    val local = localStorage.read(ref)
+                    if (local !is AppResult.Success || !local.data.contentEquals(bytes)) return invalid
+                } else {
+                    val result = bytes.inputStream().use { localStorage.save(ref, it, overwrite = false) }
+                    if (result is AppResult.Error) return result
                 }
             }
+            downloadedPages += DocumentPage(id = pageId, documentId = remoteDocId, pageOrder = idx + 1,
+                storageProvider = StorageProvider.LOCAL, originalImagePath = original.reference,
+                processedImagePath = processed?.reference, createdAt = now)
         }
 
         if (downloadedPages.isNotEmpty()) {
@@ -362,10 +392,17 @@ class ManualSyncEngine(
                 syncStatus = SyncStatus.SYNCED,
                 lastSyncedAt = now
             )
-            documentRepository.save(doc)
-            pageRepository.savePages(remoteDocId, downloadedPages)
-            markStatus(remoteDocId, SyncStatus.SYNCED, computeDocumentChecksum(downloadedPages), null, now)
-            logSync(remoteDocId, "DOWNLOAD", "SYNCED", "Downloaded ${doc.title} from Drive")
+            suspend fun commit() {
+                check(documentDao.getById(remoteDocId) == null)
+                if (database != null) {
+                    for (page in downloadedPages) check(database.folderSyncDao().pageOwner(page.id) == null)
+                }
+                check(documentRepository.save(doc) is AppResult.Success)
+                check(pageRepository.savePages(remoteDocId, downloadedPages) is AppResult.Success)
+                markStatus(remoteDocId, SyncStatus.SYNCED, computeDocumentChecksum(downloadedPages), null, now)
+                logSync(remoteDocId, "DOWNLOAD", "SYNCED", "Document restored from Drive")
+            }
+            if (database != null) database.withTransaction { commit() } else commit()
         }
         return AppResult.Success(Unit)
     }

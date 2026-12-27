@@ -59,12 +59,21 @@ class ManualSyncEngineTest {
         val first = engine.syncNow()
         assertTrue(first is AppResult.Success)
         assertEquals(1, (first as AppResult.Success).data.uploadedCount)
-        assertEquals(1, remote.files.size)
+        assertEquals(2, remote.files.size)
+        assertTrue(remote.files.containsKey("documents/d1/pages.json"))
 
         // Second sync should be idempotent (0 uploads)
         val second = engine.syncNow()
         assertTrue(second is AppResult.Success)
         assertEquals(0, (second as AppResult.Success).data.uploadedCount)
+
+        val fresh = FakeSyncDocDao()
+        val restoredPages = FakeSyncPageDao()
+        val target = ManualSyncEngine(FakeSyncStorage(StorageProvider.LOCAL), remote, fresh, LocalDocumentRepository(fresh),
+            LocalDocumentPageRepository(restoredPages), FakeSyncStatusDao(), FakeSyncLogDao(), mgmt)
+        assertEquals(AppResult.Success(1), target.restoreMissing())
+        assertEquals(1, restoredPages.getByDocument("d1").size)
+        assertEquals(AppResult.Success(0), target.restoreMissing())
     }
 
     @Test
@@ -128,7 +137,11 @@ private class FakeSyncStorage(override val provider: StorageProvider) : StorageA
         return AppResult.Success(Unit)
     }
     override suspend fun exists(reference: String) = AppResult.Success(files.containsKey(reference))
-    override suspend fun list(directoryReference: String) = AppResult.Success(emptyList<StoredObjectInfo>())
+    override suspend fun list(directoryReference: String): AppResult<List<StoredObjectInfo>> {
+        val prefix = if (directoryReference.isBlank()) "" else "$directoryReference/"
+        val names = files.keys.filter { it.startsWith(prefix) }.map { prefix + it.removePrefix(prefix).substringBefore('/') }.distinct()
+        return AppResult.Success(names.map { StoredObjectInfo(it, provider, 0L, 0L, it !in files) })
+    }
     override suspend fun createFolder(folderReference: String) =
         AppResult.Success(StoredObjectInfo(folderReference, provider, 0L, 0L, true))
     override suspend fun move(sourceReference: String, destinationReference: String, overwrite: Boolean) =

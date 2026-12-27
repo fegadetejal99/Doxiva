@@ -1,9 +1,10 @@
 package com.doxiva.app.screens
 
 import android.app.Activity
-import android.content.Intent
 import android.net.Uri
-import android.provider.DocumentsContract
+import com.doxiva.core.data.sync.BackupRestoreSummary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -100,7 +101,7 @@ fun SettingsScreen(
     val backupFolderUri by preferencesRepository.backupFolderUri
         .collectAsStateWithLifecycle(initialValue = null)
     var watermarkDraft by remember(watermarkText) { mutableStateOf(watermarkText) }
-    var isBackingUpToFolder by remember { mutableStateOf(false) }
+
     val securityState by pinLockManager.securityState.collectAsStateWithLifecycle()
     val driveState by googleAuthManager.connectionState.collectAsStateWithLifecycle()
     val syncLogs by syncService.observeLogs(20).collectAsStateWithLifecycle(initialValue = emptyList())
@@ -143,7 +144,13 @@ fun SettingsScreen(
 
     val workflow = remember { context.getSharedPreferences("workflow", android.content.Context.MODE_PRIVATE) }
     var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    var restoreWarning by remember { mutableStateOf(false) }
+    val host = context as? com.doxiva.app.MainActivity
+    LaunchedEffect(host?.reviewFolder) {
+        if (host?.reviewFolder == true) {
+            section = "Backup & Restore"
+            host.reviewFolder = false
+        }
+    }
     var advancedSync by remember { mutableStateOf(false) }
     var lastBackup by remember { mutableStateOf(workflow.getLong("lastBackup", 0L)) }
     fun recordBackup() {
@@ -151,54 +158,125 @@ fun SettingsScreen(
         workflow.edit().putLong("lastBackup", lastBackup).apply()
     }
     androidx.activity.compose.BackHandler(enabled = section != null) { section = null }
+    var exporting by remember { mutableStateOf(false) }
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val res = context.contentResolver.openOutputStream(uri)?.use { out ->
-                    backupRestoreService.exportBackup(out)
-                }
-                backupMessage = when (res) {
-                    is AppResult.Success -> { recordBackup(); "Exported backup (${res.data} documents)" }
-                    is AppResult.Error -> res.error.message
-                    null -> "Unable to open destination file"
-                }
+                exporting = true
+                try {
+                    val res = withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            backupRestoreService.exportBackup(out)
+                        }
+                    }
+                    backupMessage = when (res) {
+                        is AppResult.Success -> { recordBackup(); "Exported backup (${res.data} documents)" }
+                        is AppResult.Error -> res.error.message
+                        null -> "Unable to open destination file"
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    backupMessage = "Export stopped. Check storage and try a different destination."
+                } finally { exporting = false }
             }
         }
     }
 
-    val restoreBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val res = context.contentResolver.openInputStream(uri)?.use { input ->
-                    backupRestoreService.restoreBackup(input)
+    var restorePreview by remember { mutableStateOf<BackupRestoreSummary?>(null) }
+    var archive by remember { mutableStateOf<java.io.File?>(null) }
+    var restoring by remember { mutableStateOf(false) }
+    var allowDuplicates by remember { mutableStateOf(false) }
+    var repair by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { archive?.delete() }
+    }
+    fun discard() {
+        archive?.delete()
+        restorePreview = null
+        archive = null
+        allowDuplicates = false
+        repair = false
+    }
+    fun inspect(uri: Uri) {
+        restoring = true
+        scope.launch {
+            try {
+                val temp = java.io.File.createTempFile("restore_", ".zip", context.cacheDir)
+                archive = temp
+                val result = withContext(Dispatchers.IO) {
+                    val input = context.contentResolver.openInputStream(uri) ?: throw java.io.IOException()
+                    input.use { source ->
+                        temp.outputStream().use { output ->
+                            val buffer = ByteArray(65536)
+                            while (true) {
+                                val n = source.read(buffer)
+                                if (n < 0) break
+                                if (output.channel.position() + n > 16L * 1024 * 1024 * 1024) throw java.io.IOException()
+                                output.write(buffer, 0, n)
+                            }
+                        }
+                    }
+                    temp.inputStream().use { backupRestoreService.restoreBackup(it, preview = true) }
                 }
-                backupMessage = when (res) {
-                    is AppResult.Success ->
-                        "Restored ${res.data.documentsRestored} docs, ${res.data.foldersRestored} folders, ${res.data.groupsRestored} groups"
-                    is AppResult.Error -> res.error.message
-                    null -> "Unable to open backup file"
+                when (result) {
+                    is AppResult.Success -> restorePreview = result.data
+                    is AppResult.Error -> { backupMessage = result.error.message; discard() }
                 }
-            }
+            } catch (_: java.io.IOException) {
+                backupMessage = "Cannot read this backup. Check available space and access."
+                discard()
+            } catch (_: SecurityException) {
+                backupMessage = "Select the backup again to grant access."
+                discard()
+            } finally { restoring = false }
         }
     }
-
-    val pickBackupFolderLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                context.contentResolver.takePersistableUriPermission(uri, flags)
-            }
-            scope.launch {
-                preferencesRepository.setBackupFolderUri(uri.toString())
-                backupMessage = "Backup folder saved"
-            }
-        }
+    val restoreBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        if (it != null) inspect(it)
+    }
+    restorePreview?.let { preview ->
+        AlertDialog(onDismissRequest = { discard() }, title = { Text("Review ZIP restore") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("${preview.documentsRestored} new · ${preview.skipped} unchanged")
+                    Text("${preview.conflicts.size} conflicts will stay unchanged.")
+                    preview.conflicts.take(30).forEach { Text(it) }
+                    if (preview.repairs > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(repair, { repair = it })
+                        Text("Repair missing files for ${preview.repairs} records")
+                    }
+                    if (preview.duplicates.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Checkbox(allowDuplicates, { allowDuplicates = it })
+                            Text("Include ${preview.duplicates.size} possible duplicates")
+                        }
+                        preview.duplicates.take(30).forEach { Text(it) }
+                    }
+                }
+            }, confirmButton = {
+                TextButton(onClick = {
+                    restorePreview = null
+                    restoring = true
+                    scope.launch {
+                        try {
+                            val result = withContext(Dispatchers.IO) {
+                                checkNotNull(archive).inputStream().use {
+                                    backupRestoreService.restoreBackup(it, repairMissing = repair, includeDuplicates = allowDuplicates)
+                                }
+                            }
+                            backupMessage = when (result) {
+                                is AppResult.Success -> "Restored ${result.data.documentsRestored} documents and ${result.data.filesRestored} files · ${result.data.conflicts.size} conflicts skipped"
+                                is AppResult.Error -> result.error.message
+                            }
+                        } catch (_: java.io.IOException) {
+                            backupMessage = "Select the ZIP again."
+                        } finally { restoring = false; discard() }
+                    }
+                }) { Text("Restore") }
+            }, dismissButton = { TextButton(onClick = { discard() }) { Text("Cancel") } })
     }
 
     val consentLauncher = rememberLauncherForActivityResult(
@@ -243,11 +321,14 @@ fun SettingsScreen(
         }
 
         if (section == null) {
+            val pendingImports by remember {
+                (context.applicationContext as com.doxiva.app.DoxivaApplication).container.database.folderSyncDao().pendingCount()
+            }.collectAsStateWithLifecycle(0)
             val summary = listOf(
                 "Appearance" to themeMode.name.lowercase().replaceFirstChar { it.uppercase() },
                 "Scanning" to "Crop, filters and document names",
                 "Sharing" to "PDF quality and export preferences",
-                "Backup & Restore" to if (lastBackup == 0L) "Device backup and Google Drive" else "Last backup • " + dateFormat.format(Date(lastBackup)),
+                "Backup & Restore" to if (pendingImports > 0) "$pendingImports folder changes to review" else "Folder sync, ZIP and Google Drive",
                 "Security & Privacy" to if (securityState.appLockEnabled) "App lock enabled" else "App lock off",
                 "About" to "Help and feature guide"
             )
@@ -301,9 +382,10 @@ fun SettingsScreen(
         }
 
         // 2. Backup & Restore — unified local + folder + optional Google Drive
-        if (section == "Backup & Restore") SettingsSection(title = "Backup & Restore") {
-            Text(if (lastBackup == 0L) "No backup recorded on this device"
-                else "Last device backup • " + dateFormat.format(Date(lastBackup)), Modifier.padding(14.dp))
+        if (section == "Backup & Restore") SettingsSection(title = "") {
+            FolderSyncPanel(backupFolderUri)
+            HorizontalDivider()
+            if (restoring || exporting) LinearProgressIndicator(Modifier.fillMaxWidth())
             // Storage overview
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -320,7 +402,12 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Device Backup (.zip)", style = MaterialTheme.typography.bodyLarge)
+                        Text("Export and restore", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (lastBackup == 0L) "No ZIP export recorded on this device"
+                            else "Last ZIP export · " + dateFormat.format(Date(lastBackup)),
+                            style = MaterialTheme.typography.bodySmall
+                        )
                         Text(
                             usageText,
                             style = MaterialTheme.typography.bodySmall,
@@ -333,92 +420,14 @@ fun SettingsScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
+                        enabled = !restoring && !exporting,
                         onClick = { exportBackupLauncher.launch("doxiva_backup.zip") },
                         modifier = Modifier.weight(1f).height(40.dp)
-                    ) { Text("Export .zip") }
+                    ) { Text("Export ZIP") }
                     OutlinedButton(
-                        onClick = { restoreWarning = true },
+                        enabled = !restoring && !exporting, onClick = { restoreBackupLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
                         modifier = Modifier.weight(1f).height(40.dp)
-                    ) { Text("Restore .zip") }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-            // Quick Backup Folder (SAF)
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val folderLabel = remember(backupFolderUri) {
-                    val raw = backupFolderUri ?: return@remember null
-                    runCatching {
-                        val docId = DocumentsContract.getTreeDocumentId(Uri.parse(raw))
-                        docId.substringAfterLast(':').ifBlank { docId }
-                    }.getOrElse { raw }
-                }
-                Text("Backup Folder", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    text = if (folderLabel != null) {
-                        "Saving to: $folderLabel"
-                    } else {
-                        "Optional — create a new subfolder (e.g. Doxiva Backups)."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (isBackingUpToFolder) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        enabled = !isBackingUpToFolder,
-                        onClick = { pickBackupFolderLauncher.launch(null) },
-                        modifier = Modifier.height(40.dp)
-                    ) { Text(if (backupFolderUri == null) "Choose Folder" else "Change") }
-                    if (backupFolderUri != null) {
-                        Button(
-                            enabled = !isBackingUpToFolder,
-                            modifier = Modifier.height(40.dp),
-                            onClick = {
-                                val treeUriStr = backupFolderUri ?: return@Button
-                                scope.launch {
-                                    isBackingUpToFolder = true
-                                    val result = runCatching {
-                                        val treeUri = Uri.parse(treeUriStr)
-                                        val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
-                                            treeUri,
-                                            DocumentsContract.getTreeDocumentId(treeUri)
-                                        )
-                                        val fileName = "Doxiva_Backup_${SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())}.zip"
-                                        val targetUri = DocumentsContract.createDocument(
-                                            context.contentResolver,
-                                            parentDocUri,
-                                            "application/zip",
-                                            fileName
-                                        ) ?: error("Unable to create backup file in selected folder")
-                                        val res = context.contentResolver.openOutputStream(targetUri)?.use { out ->
-                                            backupRestoreService.exportBackup(out)
-                                        } ?: error("Unable to open backup file stream")
-                                        when (res) {
-                                            is AppResult.Success -> { recordBackup(); "Backed up ${res.data} docs to ${folderLabel ?: "folder"}" }
-                                            is AppResult.Error -> res.error.message
-                                        }
-                                    }
-                                    backupMessage = result.getOrElse { it.message ?: "Backup failed" }
-                                    isBackingUpToFolder = false
-                                }
-                            }
-                        ) { Text("Back Up Now") }
-                        TextButton(
-                            onClick = {
-                                scope.launch {
-                                    preferencesRepository.setBackupFolderUri(null)
-                                    backupMessage = "Backup folder cleared"
-                                }
-                            }
-                        ) { Text("Clear") }
-                    }
+                    ) { Text("Restore ZIP") }
                 }
             }
 
@@ -435,7 +444,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Google Drive sync", style = MaterialTheme.typography.bodyLarge)
+                        Text("Google Drive", style = MaterialTheme.typography.titleMedium)
                         Text(
                             text = if (cloudBackupExpanded) {
                                 when (val s = driveState) {
@@ -467,7 +476,7 @@ fun SettingsScreen(
                     }
                     Text(
                         text = "Last sync: ${lastSyncedAt?.let { dateFormat.format(Date(it)) } ?: "Never"} • Pending: $pendingCount" +
-                            if (failedCount > 0) " • Failed: $failedCount" else "" +
+                            (if (failedCount > 0) " • Failed: $failedCount" else "") +
                             if (conflictCount > 0) " • Conflicts: $conflictCount" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -518,7 +527,7 @@ fun SettingsScreen(
                                         isSyncing = false
                                     }
                                 }
-                            ) { Text("Sync Now") }
+                            ) { Text("Back up now") }
                             OutlinedButton(
                                 modifier = Modifier.height(40.dp),
                                 onClick = {
@@ -531,6 +540,19 @@ fun SettingsScreen(
                                 }
                             ) { Text("Disconnect") }
                         }
+                    }
+                    if (driveState is GoogleDriveConnectionState.Connected) {
+                        TextButton(enabled = !isSyncing, onClick = {
+                            scope.launch {
+                                isSyncing = true
+                                try {
+                                    driveStatusMessage = when (val result = syncService.restoreMissing()) {
+                                        is AppResult.Success -> "Restored ${result.data} missing documents"
+                                        is AppResult.Error -> result.error.message
+                                    }
+                                } finally { isSyncing = false }
+                            }
+                        }) { Text("Restore missing documents from Drive") }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -552,7 +574,7 @@ fun SettingsScreen(
                     TextButton(onClick = { advancedSync = !advancedSync }) { Text("Advanced sync options") }
                     if (advancedSync) {
                         TextButton(onClick = { showLogsDialog = true }) { Text("Logs (${syncLogs.size})") }
-                        TextButton(onClick = { showDriveGuideDialog = true }) { Text("Developer setup guide") }
+                        TextButton(onClick = { showDriveGuideDialog = true }) { Text("Connection help") }
                     }
                 }
             }
@@ -717,18 +739,6 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(DoxivaSpacing.md))
     }
 
-    if (restoreWarning) {
-        AlertDialog(
-            onDismissRequest = { restoreWarning = false },
-            title = { Text("Restore from a ZIP backup?") },
-            text = { Text("This imports documents, folders and groups. Matching records may be updated. Save a backup of this device first.") },
-            confirmButton = { TextButton(onClick = {
-                restoreWarning = false
-                restoreBackupLauncher.launch(arrayOf("application/zip"))
-            }) { Text("Choose backup") } },
-            dismissButton = { TextButton(onClick = { restoreWarning = false }) { Text("Cancel") } }
-        )
-    }
     if (conflicts.isNotEmpty()) {
         val activeConflict = conflicts.first()
         AlertDialog(
@@ -772,30 +782,8 @@ fun SettingsScreen(
     if (showDriveGuideDialog) {
         AlertDialog(
             onDismissRequest = { showDriveGuideDialog = false },
-            title = { Text("Google Drive Sync Setup") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        "Normal users only need to tap Connect Google Drive → Allow once the app developer/publisher completes this one-time setup:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text("1. Open console.cloud.google.com and create or select a project.", style = MaterialTheme.typography.bodySmall)
-                    Text("2. Go to APIs & Services → Library and enable Google Drive API.", style = MaterialTheme.typography.bodySmall)
-                    Text("3. Go to APIs & Services → OAuth consent screen:\n   • Choose External\n   • Add scope: .../auth/drive.file\n   • Add your Gmail under Test users (while in Testing mode).", style = MaterialTheme.typography.bodySmall)
-                    Text("4. Go to Credentials → Create Credentials → OAuth client ID → Android:\n   • Package name: com.doxiva.app\n   • Add your APK signing keystore SHA-1 fingerprint.", style = MaterialTheme.typography.bodySmall)
-                    Text("5. Save, wait 2–5 minutes, then return here and tap Connect Google Drive → Allow.", style = MaterialTheme.typography.bodySmall)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        "No setup option: use Backup & Restore → Choose Folder or Export Backup below to save your documents to any folder or cloud app immediately.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            },
+            title = { Text("Connect Google Drive") },
+            text = { Text("Choose your Google account and allow Doxiva access to its files. If sign-in is unavailable, try again later or export a ZIP.") },
             confirmButton = {
                 TextButton(onClick = { showDriveGuideDialog = false }) {
                     Text("Got it")
@@ -922,7 +910,7 @@ private fun SettingsSection(
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
+        if (title.isNotBlank()) Text(
             text = title,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,

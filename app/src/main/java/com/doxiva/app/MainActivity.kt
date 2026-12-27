@@ -1,6 +1,8 @@
 package com.doxiva.app
 
 import android.content.Intent
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.setContent
@@ -22,11 +24,21 @@ import com.doxiva.core.ui.theme.DoxivaTheme
 
 class MainActivity : FragmentActivity() {
 
+    internal var reviewFolder by mutableStateOf(false)
     private var pendingShareUris by mutableStateOf<List<Uri>>(emptyList())
+
+    override fun onStart() {
+        super.onStart()
+        val app = application as DoxivaApplication
+        lifecycleScope.launch {
+            if (app.container.database.folderSyncDao().active() != null) FolderWorker.enqueue(this@MainActivity)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        reviewFolder = intent.action == FolderWorker.REVIEW
 
         if (savedInstanceState == null) {
             val shared = IncomingShareHelper.extractSharedUris(intent)
@@ -84,6 +96,7 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        reviewFolder = intent.action == FolderWorker.REVIEW
         val shared = IncomingShareHelper.extractSharedUris(intent)
         if (shared.isNotEmpty()) {
             pendingShareUris = shared

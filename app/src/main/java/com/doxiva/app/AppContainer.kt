@@ -205,6 +205,7 @@ class AppContainer(context: Context) {
 
     val syncService: SyncService by lazy {
         ManualSyncEngine(
+            database = database,
             localStorage = storageAdapter,
             remoteStorage = googleDriveStorageAdapter,
             documentDao = database.documentDao(),
@@ -217,8 +218,14 @@ class AppContainer(context: Context) {
         )
     }
 
+    val folderSync by lazy {
+        com.doxiva.core.data.sync.FolderSync(context.applicationContext, database, storageAdapter,
+            documentExportService, pdfPageImporter, documentStorageCoordinator, documentManagementCoordinator, documentRepository)
+    }
+
     val backupRestoreService: BackupRestoreService by lazy {
         BackupRestoreService(
+            database = database, scratch = context.cacheDir,
             localStorage = storageAdapter,
             documentDao = database.documentDao(),
             folderDao = database.folderDao(),

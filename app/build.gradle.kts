@@ -24,6 +24,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("folderSyncTest").orNull == "true") {
+                applicationIdSuffix = ".foldertest"
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -74,6 +79,7 @@ dependencies {
     implementation(project(":core:ui"))
 
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

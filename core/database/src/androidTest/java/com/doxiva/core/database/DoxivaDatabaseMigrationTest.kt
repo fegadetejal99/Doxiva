@@ -60,7 +60,7 @@ class DoxivaDatabaseMigrationTest {
 
         val migratedDb = helper.runMigrationsAndValidate(
             testDbName,
-            7,
+            8,
             true,
             *DatabaseMigrations.ALL
         )

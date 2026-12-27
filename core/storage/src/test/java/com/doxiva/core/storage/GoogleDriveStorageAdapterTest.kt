@@ -131,7 +131,7 @@ private class FakeDriveTransport : DriveTransport {
             url.contains("/files?") && method == "GET" -> {
                 DriveHttpResponse(
                     200,
-                    """{"files":[{"id":"f1","name":"original.jpg","mimeType":"image/jpeg","size":"16"}]}""".toByteArray()
+                    """{"files":[{"id":"${files.keys.single()}","name":"original.jpg","mimeType":"image/jpeg","size":"16"}]}""".toByteArray()
                 )
             }
             method == "DELETE" -> DriveHttpResponse(204, ByteArray(0))

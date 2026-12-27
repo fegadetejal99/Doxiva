@@ -36,9 +36,9 @@ Doxiva is a modern, local-first Android document scanning and management applica
   - Drawn signature pad with live drag/resize placement on the page, text annotations, page splitting, password protection, page rotate/delete, merge PDFs, PDF-to-JPG export, and local/SAF saving.
 - **Backup, Cloud Sync & Help**:
   - Redesigned **Settings** with grouped cards: compact `System | Light | Dark` theme selector, unified **Backup & Restore**, combined **Security & Privacy**, and a searchable, expandable **Help & Feature Guide** explaining every feature in-app.
-  - **Device Backup (`.zip`)**: export/restore portable `.zip` backups anytime.
-  - **Backup Folder (SAF, zero setup)**: pick a dedicated subfolder (e.g. `Doxiva Backups`) once and tap **Back Up Now** to write timestamped `.zip` backups without Google login.
-  - **Cloud Backup (Google Drive OAuth, free)**: toggleable direct sync using the minimal `drive.file` scope with Keystore AES-GCM token storage, manual `Sync Now` with conflict resolution, **Recent Sync Logs** with **Clear Logs**, optional background sync, and an in-app OAuth setup guide. Works even if the Google Drive app is not installed.
+  - **Folder sync** uses the Android folder picker. Doxiva exports individual readable PDFs, keeps the folder hierarchy and checks for changes at startup, after local edits and periodically. Select a private folder. People with access can read filenames, folder names and documents.
+  - **Export and restore** creates or reads a portable ZIP. Preview new records, conflicts and possible duplicates before restoring. Keep the ZIP in a safe location for recovery on another device.
+  - **Google Drive** uses a separate account connection for optional scheduled and manual backups. Restore missing documents explicitly. The page index preserves page order for new uploads.
 - **Security & Privacy**:
   - Turning off app lock requires your PIN. PIN recovery requires successful device authentication.
   - PBKDF2-HMAC-SHA256 PIN lock, `BiometricPrompt` unlock, configurable auto-lock timeout, Keystore AES-GCM encrypted storage wrapper, and `allowBackup="false"`.
@@ -48,9 +48,9 @@ Doxiva is a modern, local-first Android document scanning and management applica
 - `:app` — Application entry point, Compose UI screens, Material 3 light/dark theme, navigation, incoming share handling, and release signing configuration.
 - `:core:common` — `AppResult`, `AppError`, `AppLogger`, and `DispatcherProvider`.
 - `:core:model` — Pure Kotlin domain models (zero Android dependencies).
-- `:core:database` — Room database v7 (`DoxivaDatabase`), DAOs, FTS4 search index, and backward-compatible migrations (`1 -> 7`).
+- `:core:database` — Room database v8 (`DoxivaDatabase`), DAOs, FTS4 search index, and backward-compatible migrations (`1 -> 8`).
 - `:core:storage` — `StorageAdapter` abstraction, `LocalStorageAdapter`, `EncryptedStorageAdapter`, `GoogleDriveStorageAdapter`, and `ThumbnailGenerator`.
-- `:core:data` — Repositories, `ScanSessionManager`, `AndroidPdfPageImporter`, `AndroidDocumentImageProcessor`, `DocumentQuadDetector`, `DocumentImageEnhancer`, `PdfBoxPdfService`, `DocumentExportService`, `LocalSearchRepository`, `ManualSyncEngine`, `BackupRestoreService`, `DocumentReminderService`, and `PinLockManager`.
+- `:core:data` — Repositories, `ScanSessionManager`, `AndroidPdfPageImporter`, `AndroidDocumentImageProcessor`, `DocumentQuadDetector`, `DocumentImageEnhancer`, `PdfBoxPdfService`, `DocumentExportService`, `LocalSearchRepository`, `ManualSyncEngine`, `FolderSync`, `BackupRestoreService`, `DocumentReminderService`, and `PinLockManager`.
 - `:core:ui` — Material 3 theme, typography, spacing tokens, and reusable UI components.
 
 ## Prerequisites
@@ -84,6 +84,25 @@ Doxiva is a modern, local-first Android document scanning and management applica
 ./scripts/emulator.sh --install
 ./scripts/emulator.sh --install --build
 ```
+
+## Folder sync and recovery
+
+Upgrading to database version 8 adds four tables without changing the existing documents. Re-select the previously saved ZIP folder to opt in to PDF sync. Older ZIP archives are retained. The initial connection copies existing documents, so keep Doxiva open until the connection completes. Android schedules subsequent checks through WorkManager. Use **Sync now** for a full remote checksum check.
+
+External PDF, PNG and JPEG files enter review. Check the preview and confirm the destination before importing. When both copies change, **Keep both** preserves the local record and imports a separate copy. Ignoring a version suppresses further prompts until its content changes. **Manage** lets you revisit ignored items, change folders or disconnect. Disconnecting keeps both copies by default. Optional cleanup requires confirming a list of unchanged, app-created files. Moving a document to the trash keeps its external backup.
+
+The versioned folder manifest contains document IDs, path hashes and checksums. Private mappings, original names and record relationships stay in the app. The manifest grants no authority to delete or import files. Use ZIP recovery for document metadata and original page files. ZIP restore limits individual entries to 256 MiB, the manifest to 32 MiB and total uncompressed data to 16 GiB. Folder imports support files up to 128 MiB and PDFs up to 500 pages.
+
+### Emulator integration test
+
+Use an unlocked English-language emulator with the Android system folder picker. The test requires an isolated application ID, resets that test database and creates generated files inside unique test directories in Documents.
+
+```sh
+./gradlew -PfolderSyncTest=true :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=com.doxiva.app.FolderSyncTest
+```
+
+Add `-Pandroid.testInstrumentationRunnerArguments.documentCount=1000` for the large initial export and repeat sync test.
 
 ## Google Drive Sync Setup (Developer One-Time Setup)
 

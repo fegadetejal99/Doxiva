@@ -149,12 +149,12 @@ private val doxivaHelpSections = listOf(
     HelpSectionItem(
         id = "backup",
         title = "Storage, Backup & Drive",
-        subtitle = "Private storage, .zip, folder & free sync",
+        subtitle = "Private storage, ZIP, folder sync and Drive",
         icon = Icons.Outlined.CloudUpload,
         bullets = listOf(
             "By default, files are stored privately inside Doxiva's app storage (uninstalling deletes them unless backed up).",
-            "Device Backup (.zip): export a portable .zip of all documents or restore one anytime.",
-            "Backup Folder: pick a dedicated subfolder (e.g. Doxiva Backups) once and tap Back Up Now — no login needed.",
+            "Export a ZIP for recovery. Review duplicates, conflicts and missing files before restoring.",
+            "Choose a private folder to sync readable PDFs. Review outside changes before importing. Use Manage to change folders or disconnect.",
             "In Backup & Restore, manage Google Drive sync separately from your ZIP backups. Logs are in Advanced sync options."
         )
     ),

@@ -109,6 +109,15 @@ class BackupRestoreServiceTest {
             dstDocRepo, dstPageRepo, dstFolderRepo, dstGroupRepo, dstMetaRepo
         )
 
+        val preview = (dstService.restoreBackup(ByteArrayInputStream(zipOut.toByteArray()), preview = true) as AppResult.Success).data
+        assertEquals(1, preview.documentsRestored)
+        assertTrue(dstDocDao.getAllActive().isEmpty())
+        val malicious = ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(malicious).use {
+            it.putNextEntry(java.util.zip.ZipEntry("files/../other"))
+            it.write(1)
+        }
+        assertTrue(dstService.restoreBackup(malicious.toByteArray().inputStream()) is AppResult.Error)
         val restored = dstService.restoreBackup(ByteArrayInputStream(zipOut.toByteArray()))
         assertTrue(restored is AppResult.Success)
         val summary = (restored as AppResult.Success).data
@@ -116,13 +125,26 @@ class BackupRestoreServiceTest {
         assertEquals(1, summary.foldersRestored)
         assertEquals(1, summary.groupsRestored)
         assertEquals(1, summary.filesRestored)
+        repeat(10) {
+            val again = (dstService.restoreBackup(ByteArrayInputStream(zipOut.toByteArray())) as AppResult.Success).data
+            assertEquals(0, again.documentsRestored)
+            assertEquals(1, again.skipped)
+            assertEquals(0, again.filesRestored)
+        }
 
+        dstStorage.delete(savedPage.originalImagePath!!)
+        val repair = dstService.restoreBackup(zipOut.toByteArray().inputStream(), repairMissing = true)
+        assertEquals(1, (repair as AppResult.Success).data.repairs)
         val restoredFile = dstStorage.read(savedPage.originalImagePath!!)
         assertTrue(restoredFile is AppResult.Success)
         assertArrayEquals(originalBytes, (restoredFile as AppResult.Success).data)
         assertEquals("IRS", (dstMetaRepo.getMetadata("d1") as AppResult.Success).data?.issuer)
         assertEquals("2026", (dstMetaRepo.getMetadata("d1") as AppResult.Success).data?.customFields?.get("year"))
         assertEquals(1, dstGroupRepo.observeDocumentsInGroup("g1").first().size)
+        dstStorage.save(savedPage.originalImagePath!!, "changed".byteInputStream(), overwrite = true)
+        val conflict = dstService.restoreBackup(zipOut.toByteArray().inputStream()) as AppResult.Success
+        assertEquals(listOf("Tax Return"), conflict.data.conflicts)
+        assertArrayEquals("changed".toByteArray(), (dstStorage.read(savedPage.originalImagePath!!) as AppResult.Success).data)
     }
 }
 

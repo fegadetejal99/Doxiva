@@ -46,13 +46,18 @@ import com.doxiva.core.database.entity.SyncStatusRecordEntity
         RemoteFileMappingEntity::class,
         SyncLogEntity::class,
         DocumentSearchIndexEntity::class,
+        FolderConnection::class,
+        FolderLink::class,
+        FolderReview::class,
+        FolderOperation::class,
         DocumentReminderEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 @TypeConverters(DoxivaConverters::class)
 abstract class DoxivaDatabase : RoomDatabase() {
+    abstract fun folderSyncDao(): FolderSyncDao
     abstract fun documentDao(): DocumentDao
     abstract fun documentPageDao(): DocumentPageDao
     abstract fun folderDao(): FolderDao
@@ -229,12 +234,22 @@ object DatabaseMigrations {
         }
     }
 
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE TABLE folder_connections (tree TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL, lastSuccess INTEGER NOT NULL, manifest TEXT NOT NULL, manifestHash TEXT NOT NULL, previous TEXT NOT NULL, PRIMARY KEY(tree))")
+            db.execSQL("CREATE TABLE folder_links (tree TEXT NOT NULL, documentId TEXT NOT NULL, uri TEXT NOT NULL, path TEXT NOT NULL, originalName TEXT NOT NULL, origin TEXT NOT NULL, managed INTEGER NOT NULL, localVersion TEXT NOT NULL, checksum TEXT NOT NULL, stamp TEXT NOT NULL, lastSync INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY(tree, documentId))")
+            db.execSQL("CREATE TABLE folder_reviews (tree TEXT NOT NULL, uri TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL, checksum TEXT NOT NULL, size INTEGER NOT NULL, stamp TEXT NOT NULL, documentId TEXT NOT NULL, ignored INTEGER NOT NULL, PRIMARY KEY(tree, uri))")
+            db.execSQL("CREATE TABLE folder_operations (tree TEXT NOT NULL, uri TEXT NOT NULL, path TEXT NOT NULL, checksum TEXT NOT NULL, documentId TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(tree, uri))")
+        }
+    }
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
         MIGRATION_2_3,
         MIGRATION_3_4,
         MIGRATION_4_5,
         MIGRATION_5_6,
-        MIGRATION_6_7
+        MIGRATION_6_7,
+        MIGRATION_7_8
     )
 }

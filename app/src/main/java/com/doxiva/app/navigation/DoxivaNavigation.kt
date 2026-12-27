@@ -115,6 +115,12 @@ fun DoxivaAppShell(
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
+    val review = (context as? com.doxiva.app.MainActivity)?.reviewFolder == true
+    LaunchedEffect(currentDestination?.route, review) {
+        if (review && currentDestination?.route in listOf(DoxivaRoute.DOCUMENTS, DoxivaRoute.FOLDERS)) {
+            navController.navigate(DoxivaRoute.SETTINGS) { launchSingleTop = true }
+        }
+    }
     val showTopLevelNav = topLevelDestinations.any { dest ->
         dest.route == DoxivaRoute.DOCUMENTS &&
             currentDestination?.hierarchy?.any { it.route == dest.route } == true

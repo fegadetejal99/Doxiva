@@ -343,6 +343,27 @@ fun PageEnhanceEditor(
                                 fineAdjust = fineAdjust,
                                 quad = displayQuad,
                                 bitmap = cropBmp,
+                                onPick = { point ->
+                                    if (!detecting) {
+                                        val before = settings
+                                        detecting = true
+                                        cropScope.launch {
+                                            try {
+                                                val picked = withContext(Dispatchers.Default) { pickDocument(cropBmp, point) }
+                                                if (isEditingCrop && settings == before && rawPreviewBitmap === cropBmp) {
+                                                    if (picked != null) {
+                                                        hasEditedCrop = true
+                                                        updateSettings(before.copy(cropQuad = rotateQuadCW(picked, (360 - normRotation) % 360)))
+                                                    } else {
+                                                        android.widget.Toast.makeText(context, "No clear edges here. Drag the corners to adjust.", android.widget.Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            } finally {
+                                                detecting = false
+                                            }
+                                        }
+                                    }
+                                },
                                 onQuadChange = { updatedDisplayQuad ->
                                     hasEditedCrop = true
                                     val unrotated = rotateQuadCW(updatedDisplayQuad, (360 - normRotation) % 360)
@@ -571,6 +592,7 @@ fun PageEnhanceEditor(
 
             // Reserve the image area for alignment until the crop is confirmed.
             if (isEditingCrop) {
+                Text("Tap a document to select it or drag its edges", style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     androidx.compose.material3.Checkbox(checked = fineAdjust, onCheckedChange = { fineAdjust = it })
                     Text("Fine adjust · ¼×", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
@@ -862,6 +884,7 @@ private fun QuadCropOverlay(
     quad: DocumentQuad,
     fineAdjust: Boolean,
     bitmap: Bitmap,
+    onPick: (NormalizedPoint) -> Unit,
     onQuadChange: (DocumentQuad) -> Unit
 ) {
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
@@ -874,6 +897,7 @@ private fun QuadCropOverlay(
         }
     }
 
+    val latestPick by rememberUpdatedState(onPick)
     val latestOnQuadChange by rememberUpdatedState(onQuadChange)
     val latestBitmap by rememberUpdatedState(bitmap)
     val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
@@ -905,6 +929,14 @@ private fun QuadCropOverlay(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { canvasSize = it }
+            .pointerInput(bitmap) {
+                detectTapGestures { tap ->
+                    val rect = computeFitRect(size.width.toFloat(), size.height.toFloat(), bitmap.width, bitmap.height)
+                    if (rect.contains(tap)) {
+                        latestPick(NormalizedPoint((tap.x - rect.left) / rect.width, (tap.y - rect.top) / rect.height))
+                    }
+                }
+            }
             .pointerInput(canvasSize, fineAdjust, bitmap) {
                 if (canvasSize.width <= 0 || canvasSize.height <= 0) return@pointerInput
                 detectDragGestures(
@@ -1183,4 +1215,15 @@ private fun QuadCropOverlay(
             drawCircle(color = primaryColor, radius = loupeRadiusPx + 3f, center = loupeCenter, style = Stroke(width = 3f))
         }
     }
+}
+
+private fun pickDocument(bitmap: Bitmap, point: NormalizedPoint): DocumentQuad? {
+    val scale = minOf(1f, 1024f / maxOf(bitmap.width, bitmap.height))
+    val w = (bitmap.width * scale).toInt().coerceAtLeast(1)
+    val h = (bitmap.height * scale).toInt().coerceAtLeast(1)
+    val preview = Bitmap.createScaledBitmap(bitmap, w, h, true)
+    val pixels = IntArray(w * h)
+    preview.getPixels(pixels, 0, w, 0, 0, w, h)
+    if (preview !== bitmap) preview.recycle()
+    return com.doxiva.core.data.processing.DocumentQuadDetector.detectAt(pixels, w, h, point)
 }

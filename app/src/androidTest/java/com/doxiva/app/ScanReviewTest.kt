@@ -95,6 +95,44 @@ class ScanReviewTest {
         }
     }
 
+    @Test fun selectRightDocument() {
+        val app = ui.activity.application as DoxivaApplication
+        val page = File.createTempFile("manual_crop", ".jpg", app.cacheDir)
+        try {
+            val bitmap = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.DKGRAY)
+            val paper = android.graphics.Paint().apply { color = android.graphics.Color.WHITE }
+            android.graphics.Canvas(bitmap).apply {
+                drawRect(40f, 145f, 260f, 455f, paper)
+                drawRect(340f, 145f, 560f, 455f, paper)
+            }
+            page.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            bitmap.recycle()
+            var applied: ImageProcessingSettings? = null
+            ui.setContent {
+                com.doxiva.app.screens.PageEnhanceEditor(
+                    page = CapturedPageDraft(sourceUri = Uri.fromFile(page).toString()),
+                    imageReader = app.container.imageSourceReader,
+                    imageProcessor = app.container.documentImageProcessor,
+                    onApplyToPage = { applied = it }, onApplyToAll = {}, onDismiss = {}
+                )
+            }
+            ui.waitUntil(15000) { ui.onAllNodesWithContentDescription("Crop preview").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription("Crop preview").performTouchInput {
+                click(center.copy(x = center.x + minOf(width, height) / 4f))
+            }
+            ui.waitUntil(15000) {
+                ui.onAllNodes(hasContentDescription("Undo") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("Apply").performClick()
+            val quad = checkNotNull(applied).cropQuad
+            assertEquals(340f / 600, quad.topLeft.x, 0.015f)
+            assertEquals(560f / 600, quad.bottomRight.x, 0.015f)
+        } finally {
+            page.delete()
+        }
+    }
+
     @Test fun reviewAndReorderWithoutCameraPermission() {
         val app = ui.activity.application as DoxivaApplication
         val container = app.container
@@ -130,6 +168,14 @@ class ScanReviewTest {
             ui.runOnIdle { assertEquals(listOf("1", "0"), session.manager.state.value.pages.map { it.id }) }
             ui.onNodeWithText("All pages").performClick()
             ui.onNodeWithText("Choose a page").assertExists()
+            ui.waitUntil(15000) {
+                ui.onAllNodes(hasContentDescription("Choose page 1") or hasContentDescription("Choose page 2"))
+                    .fetchSemanticsNodes().size == 2
+            }
+            ui.onNodeWithContentDescription("Choose page 1").assertIsDisplayed()
+            ui.onNodeWithContentDescription("Choose page 2").assertIsDisplayed()
+            ui.onNodeWithContentDescription("Choose page 1").performClick()
+            ui.onNodeWithText("1 / 2").assertExists()
         } finally {
             session.directory.deleteRecursively()
         }

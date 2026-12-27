@@ -813,77 +813,82 @@ private fun CameraCaptureStep(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                val previewView = PreviewView(ctx)
-                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                cameraProviderFuture.addListener({
-                    runCatching {
-                        val cameraProvider = cameraProviderFuture.get()
-                        val preview = Preview.Builder().build().also {
-                            it.surfaceProvider = previewView.surfaceProvider
-                        }
-                        cameraProvider.unbindAll()
-                        cameraProvider.bindToLifecycle(
-                            lifecycleOwner,
-                            CameraSelector.DEFAULT_BACK_CAMERA,
-                            preview,
-                            imageCapture
-                        )
-                    }.onFailure { err ->
-                        onCaptureError(err.message ?: "Unable to start camera")
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    val previewView = PreviewView(ctx).apply {
+                        scaleType = PreviewView.ScaleType.FIT_CENTER
+                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                     }
-                }, ContextCompat.getMainExecutor(ctx))
-                previewView
-            }
-        )
+                    val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                    cameraProviderFuture.addListener({
+                        runCatching {
+                            val cameraProvider = cameraProviderFuture.get()
+                            val preview = Preview.Builder().build().also {
+                                it.surfaceProvider = previewView.surfaceProvider
+                            }
+                            cameraProvider.unbindAll()
+                            cameraProvider.bindToLifecycle(
+                                lifecycleOwner,
+                                CameraSelector.DEFAULT_BACK_CAMERA,
+                                preview,
+                                imageCapture
+                            )
+                        }.onFailure { err ->
+                            onCaptureError(err.message ?: "Unable to start camera")
+                        }
+                    }, ContextCompat.getMainExecutor(ctx))
+                    previewView
+                }
+            )
 
-        if (isIdCardMode) {
-            // Subtle card-shaped guide frame + step label so users know which side to capture
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color.Black.copy(alpha = 0.65f)
+            if (isIdCardMode) {
+                // Subtle card-shaped guide frame + step label so users know which side to capture
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = if (idCardStepLabel.contains("Front")) "Step 1/2: Capture Front" else "Step 2/2: Capture Back",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.Black.copy(alpha = 0.65f)
+                    ) {
+                        Text(
+                            text = if (idCardStepLabel.contains("Front")) "Step 1/2: Capture Front" else "Step 2/2: Capture Back",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1.586f) // Standard ISO/IEC 7810 ID-1 card ratio
+                            .border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(14.dp))
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1.586f) // Standard ISO/IEC 7810 ID-1 card ratio
-                        .border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(14.dp))
-                )
             }
-        }
 
-        if (cameraError != null) {
-            Surface(
-                color = MaterialTheme.colorScheme.errorContainer,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(DoxivaSpacing.md),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(
-                    text = cameraError,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(DoxivaSpacing.md)
-                )
+            if (cameraError != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(DoxivaSpacing.md),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = cameraError,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(DoxivaSpacing.md)
+                    )
+                }
             }
         }
 
@@ -891,7 +896,6 @@ private fun CameraCaptureStep(
         Surface(
             color = Color(0xCC0A0E16),
             modifier = Modifier
-                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
         ) {
             Row(
@@ -1103,11 +1107,12 @@ private fun ReviewPagesStep(
             title = { Text("Choose a page") },
             text = {
                 androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                    columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(64.dp),
+                    columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(112.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(pages.size) { i ->
-                        ReviewThumbnailTile(pages[i], i + 1, i == safeIndex, imageReader, imageProcessor, pages[i].id in detectingIds) { selectedPageIndex = i; grid = false }
+                        ReviewThumbnailTile(pages[i], i + 1, i == safeIndex, imageReader, imageProcessor, pages[i].id in detectingIds, large = true) { selectedPageIndex = i; grid = false }
                     }
                 }
             },
@@ -1194,13 +1199,16 @@ private fun ReviewPagesStep(
                 CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
             }
 
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             if (pages.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = Color.Black.copy(alpha = 0.6f),
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp)
                 ) {
                     Text(
                         text = "${safeIndex + 1} / ${pages.size}",
@@ -1213,9 +1221,6 @@ private fun ReviewPagesStep(
 
             if (pages.size > 1) {
                 Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Surface(
@@ -1461,14 +1466,13 @@ private fun ReviewThumbnailTile(
     imageReader: ImageSourceReader,
     imageProcessor: DocumentImageProcessor,
     pending: Boolean,
+    large: Boolean = false,
     onClick: () -> Unit
 ) {
-    val bitmap = scanPreview(page.takeUnless { pending }, imageReader, imageProcessor, 200)
+    val bitmap = scanPreview(page.takeUnless { pending }, imageReader, imageProcessor, if (large) 480 else 240)
 
     Box(
-        modifier = Modifier
-            .width(52.dp)
-            .height(68.dp)
+        modifier = (if (large) Modifier.fillMaxWidth().aspectRatio(0.75f) else Modifier.width(70.dp).height(86.dp))
             .clip(RoundedCornerShape(8.dp))
             .border(
                 width = if (selected) 2.dp else 1.dp,
@@ -1482,9 +1486,9 @@ private fun ReviewThumbnailTile(
         if (bitmap != null) {
             Image(
                 bitmap = bitmap.asImageBitmap(),
-                contentDescription = "Page $pageNumber",
+                contentDescription = if (large) "Choose page $pageNumber" else "Page $pageNumber",
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().padding(3.dp).padding(bottom = 18.dp)
             )
         }
         Surface(

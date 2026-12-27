@@ -7,6 +7,32 @@ import org.junit.Test
 import org.junit.Assert.assertTrue
 
 class CropAccuracyTest {
+    @Test fun oneTwoOrThreeVisibleSides() {
+        val w = 640
+        val h = 480
+        for (mask in 1..14) {
+            val left = if (mask and 1 != 0) 84 else 0
+            val top = if (mask and 2 != 0) 64 else 0
+            val right = if (mask and 4 != 0) 560 else w
+            val bottom = if (mask and 8 != 0) 400 else h
+            val pixels = IntArray(w*h) { i ->
+                val x = i%w
+                val y = i/w
+                when {
+                    x !in left until right || y !in top until bottom -> 0xff332d25.toInt()
+                    y in 105..360 && y%30 < 2 && x in 125..500 -> 0xff222222.toInt()
+                    else -> 0xffecece8.toInt()
+                }
+            }
+            val q = DocumentQuadDetector.detectFromArgb(pixels, w, h)
+            assertEquals("mask $mask: $q", 4 - mask.countOneBits(), q.frameEdges().size)
+            assertEquals(left.toFloat(), q.topLeft.x*w, 3f)
+            assertEquals(right.toFloat(), q.bottomRight.x*w, 3f)
+            assertEquals(top.toFloat(), q.topRight.y*h, 3f)
+            assertEquals(bottom.toFloat(), q.bottomLeft.y*h, 3f)
+        }
+    }
+
     @Test fun densePrintNearAnyEdge() {
         val rng = Random(19274)
         var passed = 0

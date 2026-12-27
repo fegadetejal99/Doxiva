@@ -504,7 +504,7 @@ internal class ScanDraft(container: AppContainer, cache: java.io.File) : android
                 try {
                     manager.autoDetectBoundaries(id)
                     val page = manager.state.value.pages.firstOrNull { it.id == id }
-                    if (page != null && page.sourceUri == source && page.processingSettings.cropQuad.isFullFrame()) needsReview.add(id)
+                    if (page != null && page.sourceUri == source && page.processingSettings.cropQuad.frameEdges().isNotEmpty()) needsReview.add(id)
                 } finally { detectionSlots.release() }
             } finally { detecting.remove(id) }
         }

@@ -588,6 +588,12 @@ fun PageEnhanceEditor(
                                 } else if (isEditingCrop && settings == before) {
                                     hasEditedCrop = true
                                     updateSettings(before.copy(cropQuad = quad))
+                                    val retained = rotateQuadCW(quad, normRotation).frameEdges()
+                                    if (retained.isNotEmpty()) {
+                                        android.widget.Toast.makeText(context,
+                                            "Check the " + retained.joinToString(" and ") + " edges before applying.",
+                                            android.widget.Toast.LENGTH_LONG).show()
+                                    }
                                 }
                             } finally { detecting = false }
                         }

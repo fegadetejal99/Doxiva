@@ -84,7 +84,117 @@ object DocumentQuadDetector {
             return DocumentQuad.DEFAULT_FULL_FRAME
         }
         val grid = downsampleArgb(pixels, width, height, WORK_MAX_DIM)
-        return detectFromGrid(grid, pixels, width, height)
+        val full = detectFromGrid(grid, pixels, width, height)
+        if (full.isFullFrame()) return partialBoundary(pixels, width, height)
+        // A printed table may form a rectangle inside the sheet. Only extend a
+        // fitted boundary if the paper also continues across that apparent edge.
+        fun points(q: DocumentQuad) = listOf(q.topLeft, q.topRight, q.bottomRight, q.bottomLeft)
+            .map { Pt(it.x * width, it.y * height) }
+        val inner = points(full)
+        val continuous = inner.indices.filter { i ->
+            val a = inner[i]
+            val b = inner[(i + 1) % 4]
+            val length = hypot(b.x - a.x, b.y - a.y)
+            val offset = min(width, height) * 0.027f / length
+            val dx = (a.y - b.y) * offset
+            val dy = (b.x - a.x) * offset
+            (1..20).count { j ->
+                val x = a.x + (b.x - a.x) * j / 21
+                val y = a.y + (b.y - a.y) * j / 21
+                fun sample(sign: Int): Int? {
+                    val px = x + sign * dx
+                    val py = y + sign * dy
+                    if (px < 0 || py < 0 || px >= width || py >= height) return null
+                    return pixels[py.toInt() * width + px.toInt()]
+                }
+                val inside = sample(1) ?: return@count false
+                val outside = sample(-1) ?: return@count false
+                (0..16 step 8).sumOf { shift ->
+                    abs((inside shr shift and 255) - (outside shr shift and 255))
+                } < 60
+            } >= 12
+        }
+        if (continuous.isEmpty()) return full
+        val extended = partialBoundary(pixels, width, height)
+        val retained = extended.frameEdges()
+        if (retained.size !in 1..2 || retained.size != continuous.size) return full
+        val outer = points(extended)
+        val tolerance = max(width, height) * 0.018f
+        if (matchingSides(inner, outer, tolerance) < 4 - retained.size ||
+            polygonArea(outer) < polygonArea(inner) * 1.08f) return full
+        val sideNames = listOf("top", "right", "bottom", "left")
+        return if (continuous.all { sideNames[it] in retained }) extended else full
+    }
+
+    // A page can extend beyond the camera frame. Fit each visible side independently
+    // and use the frame itself wherever there is insufficient evidence for a cut.
+    private fun partialBoundary(pixels: IntArray, w: Int, h: Int): DocumentQuad {
+        val frame = DocumentQuad.DEFAULT_FULL_FRAME
+        if (min(w, h) < 64) return frame
+        val sides = listOf(
+            Line2D(0f, 0f, 1f, 0f), Line2D(w.toFloat(), 0f, 0f, 1f),
+            Line2D(0f, h.toFloat(), 1f, 0f), Line2D(0f, 0f, 0f, 1f)
+        ).mapIndexed { side, border ->
+            val horizontal = side % 2 == 0
+            val depth = if (horizontal) h else w
+            val span = if (horizontal) w else h
+            val band = (depth / 100).coerceIn(3, 10)
+            val hits = mutableListOf<Pt>()
+            for (row in 0 until 64) {
+                val along = ((row + 0.5f) * span / 64).toInt()
+                fun sample(d: Int): Int {
+                    val across = if (side == 0 || side == 3) d else depth - 1 - d
+                    return pixels[if (horizontal) across * w + along else along * w + across]
+                }
+                var peak = 85
+                var offset = -1
+                for (d in band until depth / 3) {
+                    // A real boundary persists on both sides. Thin rules, letters and
+                    // texture generally disappear when sampled further from the edge.
+                    val outside = sample(d - band)
+                    val inside = sample(d + band - 1)
+                    val nearOut = sample(d - 2)
+                    val nearIn = sample(d + 1)
+                    var strength = 0
+                    for (shift in 0..16 step 8) {
+                        val far = (inside shr shift and 255) - (outside shr shift and 255)
+                        val near = (nearIn shr shift and 255) - (nearOut shr shift and 255)
+                        if (far * near > 0) strength += min(abs(far), abs(near))
+                    }
+                    if (strength > peak) {
+                        peak = strength
+                        offset = d
+                    }
+                }
+                if (offset >= 0) {
+                    val pos = (if (side == 0 || side == 3) offset else depth - offset).toFloat()
+                    hits += if (horizontal) Pt(along.toFloat(), pos) else Pt(pos, along.toFloat())
+                }
+            }
+            val tolerance = max(2f, depth * 0.005f)
+            var best = emptyList<Pt>()
+            for (i in hits.indices step 2) for (j in i + 20 until hits.size step 2) {
+                val a = hits[i]
+                val dx = hits[j].x - a.x
+                val dy = hits[j].y - a.y
+                val length = hypot(dx, dy)
+                if (length < span * 0.35f || abs(if (horizontal) dy else dx) > length * 0.35f) continue
+                val support = hits.filter { abs((it.x - a.x) * dy - (it.y - a.y) * dx) <= tolerance * length }
+                if (support.size > best.size) best = support
+            }
+            if (best.size < 32) return@mapIndexed border
+            val line = fitLineTlsTrimmed(best) ?: return@mapIndexed border
+            val start = intersectLines(line, if (horizontal) Line2D(0f, 0f, 0f, 1f) else Line2D(0f, 0f, 1f, 0f))
+            val end = intersectLines(line, if (horizontal) Line2D(w.toFloat(), 0f, 0f, 1f) else Line2D(0f, h.toFloat(), 1f, 0f))
+            if (start == null || end == null) return@mapIndexed border
+            val distances = if (horizontal) listOf(start.y, end.y) else listOf(start.x, end.x)
+            if (distances.any { it !in 0f..depth.toFloat() }) border else line
+        }
+        val points = sides.indices.map { i ->
+            val p = intersectLines(sides[(i + 3) % 4], sides[i]) ?: return frame
+            NormalizedPoint(p.x / w, p.y / h).clamped()
+        }
+        return DocumentQuad(points[0], points[1], points[2], points[3])
     }
 
     // Recheck each winning side against the actual photo. Sample away from rounded

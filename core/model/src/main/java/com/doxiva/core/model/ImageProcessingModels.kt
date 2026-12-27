@@ -42,6 +42,14 @@ data class DocumentQuad(
             bottomRight.x >= 1f - tolerance && bottomRight.y >= 1f - tolerance &&
             bottomLeft.x <= tolerance && bottomLeft.y >= 1f - tolerance
 
+    /** Sides retained at the image limits when no page boundary is visible. */
+    fun frameEdges(): List<String> = buildList {
+        if (maxOf(topLeft.y, topRight.y) <= 0.00001f) add("top")
+        if (minOf(topRight.x, bottomRight.x) >= 0.99999f) add("right")
+        if (minOf(bottomLeft.y, bottomRight.y) >= 0.99999f) add("bottom")
+        if (maxOf(topLeft.x, bottomLeft.x) <= 0.00001f) add("left")
+    }
+
     companion object {
         val DEFAULT_FULL_FRAME = DocumentQuad(
             topLeft = NormalizedPoint(0f, 0f),

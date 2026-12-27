@@ -34,11 +34,10 @@ Doxiva is a modern, local-first Android document scanning and management applica
   - **Tools** opens external PDF files. **Save** writes the PDF, while **Save a copy to Docs** imports its pages as images.
   - Full-screen preview with floating page pager, filename derived automatically from the saved document name, and a streamlined **Sign | Note | Split | Lock** toolbar.
   - Drawn signature pad with live drag/resize placement on the page, text annotations, page splitting, password protection, page rotate/delete, merge PDFs, PDF-to-JPG export, and local/SAF saving.
-- **Backup, Cloud Sync & Help**:
+- **Backup, Folder Sync & Help**:
   - Redesigned **Settings** with grouped cards: compact `System | Light | Dark` theme selector, unified **Backup & Restore**, combined **Security & Privacy**, and a searchable, expandable **Help & Feature Guide** explaining every feature in-app.
   - **Folder sync** uses the Android folder picker. Doxiva exports individual readable PDFs, keeps the folder hierarchy and checks for changes at startup, after local edits and periodically. Select a private folder. People with access can read filenames, folder names and documents.
   - **Export and restore** creates or reads a portable ZIP. Preview new records, conflicts and possible duplicates before restoring. Keep the ZIP in a safe location for recovery on another device.
-  - **Google Drive** uses a separate account connection for optional scheduled and manual backups. Restore missing documents explicitly. The page index preserves page order for new uploads.
 - **Security & Privacy**:
   - Turning off app lock requires your PIN. PIN recovery requires successful device authentication.
   - PBKDF2-HMAC-SHA256 PIN lock, `BiometricPrompt` unlock, configurable auto-lock timeout, Keystore AES-GCM encrypted storage wrapper, and `allowBackup="false"`.
@@ -106,7 +105,7 @@ Add `-Pandroid.testInstrumentationRunnerArguments.documentCount=1000` for the la
 
 ## Google Drive Sync Setup (Developer One-Time Setup)
 
-Normal users **do not** perform these steps—they only tap **Connect Google Drive → Allow** inside **Settings**. As the developer/publisher, register the app once in Google Cloud Console:
+Google Drive backup is hidden pending OAuth setup. Folder sync and ZIP backups remain available. To prepare a build with Drive support, register the app in Google Cloud Console.
 
 1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or select a project.
 2. Go to **APIs & Services → Library** and enable **Google Drive API**.
@@ -121,9 +120,7 @@ Normal users **do not** perform these steps—they only tap **Connect Google Dri
      keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep SHA1
      ```
    - For release builds, also add your release keystore SHA-1 (and Play App Signing SHA-1 if distributed on Google Play).
-5. Save, wait 2–5 minutes, and tap **Connect Google Drive** in Doxiva **Settings**.
-
-*(If Google Cloud OAuth is not configured yet, users can still use **Settings → Backup & Restore → Choose Folder / Export Backup** with zero setup.)*
+5. Save the configuration. Set `SHOW_DRIVE_BACKUP` to `true` in `SettingsScreen.kt`, rebuild, and test the connection under **Settings → Backup & Restore**.
 
 ## Release Signing
 

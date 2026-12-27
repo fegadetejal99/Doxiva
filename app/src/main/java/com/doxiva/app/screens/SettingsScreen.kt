@@ -77,6 +77,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private const val SHOW_DRIVE_BACKUP = false
+
 @Composable
 fun SettingsScreen(
     preferencesRepository: UserPreferencesRepository,
@@ -92,8 +94,6 @@ fun SettingsScreen(
     val context = LocalContext.current
     val themeMode by preferencesRepository.themeMode
         .collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
-    val autoSyncEnabled by preferencesRepository.autoSyncEnabled
-        .collectAsStateWithLifecycle(initialValue = false)
     val watermarkOnShareEnabled by preferencesRepository.watermarkOnShareEnabled
         .collectAsStateWithLifecycle(initialValue = false)
     val watermarkText by preferencesRepository.watermarkText
@@ -103,42 +103,18 @@ fun SettingsScreen(
     var watermarkDraft by remember(watermarkText) { mutableStateOf(watermarkText) }
 
     val securityState by pinLockManager.securityState.collectAsStateWithLifecycle()
-    val driveState by googleAuthManager.connectionState.collectAsStateWithLifecycle()
-    val syncLogs by syncService.observeLogs(20).collectAsStateWithLifecycle(initialValue = emptyList())
-    val syncRecords by syncStatusDao.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
 
     var localUsage by remember { mutableStateOf<StorageUsage?>(null) }
-    var driveUsage by remember { mutableStateOf<StorageUsage?>(null) }
-    LaunchedEffect(driveState) {
+    LaunchedEffect(localStorage) {
         val res = localStorage.getUsage()
         if (res is AppResult.Success) localUsage = res.data
-        if (driveState is GoogleDriveConnectionState.Connected) {
-            val dRes = remoteStorage.getUsage()
-            if (dRes is AppResult.Success) driveUsage = dRes.data
-        } else {
-            driveUsage = null
-        }
     }
 
-    val pendingCount = syncRecords.count {
-        it.status == SyncStatus.PENDING || it.status == SyncStatus.UPLOADING || it.status == SyncStatus.LOCAL_ONLY
-    }
-    val failedCount = syncRecords.count { it.status == SyncStatus.FAILED }
-    val conflictCount = syncRecords.count { it.status == SyncStatus.CONFLICT }
-    val lastSyncedAt = syncRecords.mapNotNull { it.lastSyncedAt }.maxOrNull()
     val dateFormat = remember { SimpleDateFormat("MMM dd, HH:mm", Locale.US) }
 
-    var driveStatusMessage by remember { mutableStateOf<String?>(null) }
-    var isSyncing by remember { mutableStateOf(false) }
-    var conflicts by remember { mutableStateOf<List<SyncConflict>>(emptyList()) }
-    var showLogsDialog by remember { mutableStateOf(false) }
-    var showDriveGuideDialog by remember { mutableStateOf(false) }
     var showHelpGuideDialog by remember { mutableStateOf(false) }
     var confirmDisable by remember { mutableStateOf(false) }
     var showSetPinDialog by remember { mutableStateOf(false) }
-    var cloudBackupExpanded by remember(driveState, autoSyncEnabled) {
-        mutableStateOf(autoSyncEnabled || driveState is GoogleDriveConnectionState.Connected)
-    }
     var backupMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -151,7 +127,6 @@ fun SettingsScreen(
             host.reviewFolder = false
         }
     }
-    var advancedSync by remember { mutableStateOf(false) }
     var lastBackup by remember { mutableStateOf(workflow.getLong("lastBackup", 0L)) }
     fun recordBackup() {
         lastBackup = System.currentTimeMillis()
@@ -279,21 +254,6 @@ fun SettingsScreen(
             }, dismissButton = { TextButton(onClick = { discard() }) { Text("Cancel") } })
     }
 
-    val consentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val handled = googleAuthManager.handleAuthorizationResult(result.data)
-            driveStatusMessage = if (handled is AppResult.Success) {
-                "Connected to Google Drive"
-            } else {
-                (handled as AppResult.Error).error.message
-            }
-        } else {
-            driveStatusMessage = "Google Drive sign-in cancelled"
-        }
-    }
-
     val scroll = rememberScrollState()
     androidx.compose.runtime.LaunchedEffect(section) { scroll.scrollTo(0) }
     Column(
@@ -328,7 +288,7 @@ fun SettingsScreen(
                 "Appearance" to themeMode.name.lowercase().replaceFirstChar { it.uppercase() },
                 "Scanning" to "Crop, filters and document names",
                 "Sharing" to "PDF quality and export preferences",
-                "Backup & Restore" to if (pendingImports > 0) "$pendingImports folder changes to review" else "Folder sync, ZIP and Google Drive",
+                "Backup & Restore" to if (pendingImports > 0) "$pendingImports folder changes to review" else "Folder sync and ZIP backups",
                 "Security & Privacy" to if (securityState.appLockEnabled) "App lock enabled" else "App lock off",
                 "About" to "Help and feature guide"
             )
@@ -381,7 +341,7 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Backup & Restore — unified local + folder + optional Google Drive
+        // 2. Backup & Restore
         if (section == "Backup & Restore") SettingsSection(title = "") {
             FolderSyncPanel(backupFolderUri)
             HorizontalDivider()
@@ -431,152 +391,8 @@ fun SettingsScreen(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-            // Cloud Backup toggle (Google Drive OAuth)
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Google Drive", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = if (cloudBackupExpanded) {
-                                when (val s = driveState) {
-                                    is GoogleDriveConnectionState.Connected -> "Connected"
-                                    is GoogleDriveConnectionState.Disconnected -> "Not connected"
-                                    is GoogleDriveConnectionState.NeedsReauthorization -> s.reason
-                                }
-                            } else {
-                                if (driveState is GoogleDriveConnectionState.Connected) "Connected" else "Not connected"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    TextButton(onClick = { cloudBackupExpanded = !cloudBackupExpanded }) {
-                        Text(if (cloudBackupExpanded) "Hide" else "Manage")
-                    }
-                }
-                if (cloudBackupExpanded) {
-                    driveUsage?.let { dUsage ->
-                        val usedMb = dUsage.usedBytes / (1024f * 1024f)
-                        val availGb = dUsage.availableBytes / (1024f * 1024f * 1024f)
-                        Text(
-                            text = "Drive: ${"%.1f".format(usedMb)} MB used • ${"%.1f".format(availGb)} GB free",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Text(
-                        text = "Last sync: ${lastSyncedAt?.let { dateFormat.format(Date(it)) } ?: "Never"} • Pending: $pendingCount" +
-                            (if (failedCount > 0) " • Failed: $failedCount" else "") +
-                            if (conflictCount > 0) " • Conflicts: $conflictCount" else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    driveStatusMessage?.let { msg ->
-                        Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    }
-                    if (isSyncing) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (driveState !is GoogleDriveConnectionState.Connected) {
-                            Button(
-                                modifier = Modifier.height(40.dp),
-                                onClick = {
-                                    scope.launch {
-                                        when (val res = googleAuthManager.requestDriveAuthorization()) {
-                                            is AppResult.Success -> when (val outcome = res.data) {
-                                                is DriveConnectOutcome.Connected ->
-                                                    driveStatusMessage = "Connected to Google Drive"
-                                                is DriveConnectOutcome.NeedsUserConsent ->
-                                                    consentLauncher.launch(
-                                                        IntentSenderRequest.Builder(outcome.pendingIntent).build()
-                                                    )
-                                            }
-                                            is AppResult.Error -> driveStatusMessage = res.error.message
-                                        }
-                                    }
-                                }
-                            ) { Text("Connect Drive") }
-                        } else {
-                            Button(
-                                enabled = !isSyncing,
-                                modifier = Modifier.height(40.dp),
-                                onClick = {
-                                    scope.launch {
-                                        isSyncing = true
-                                        val res = syncService.syncNow()
-                                        driveStatusMessage = when (res) {
-                                            is AppResult.Success -> {
-                                                val s = res.data
-                                                "Synced: ${s.uploadedCount} up, ${s.downloadedCount} down, ${s.failedCount} failed"
-                                            }
-                                            is AppResult.Error -> res.error.message
-                                        }
-                                        val cRes = syncService.getConflicts()
-                                        if (cRes is AppResult.Success) conflicts = cRes.data
-                                        isSyncing = false
-                                    }
-                                }
-                            ) { Text("Back up now") }
-                            OutlinedButton(
-                                modifier = Modifier.height(40.dp),
-                                onClick = {
-                                    scope.launch {
-                                        preferencesRepository.setAutoSyncEnabled(false)
-                                        DoxivaSyncScheduler.setAutoSyncEnabled(context, false)
-                                        googleAuthManager.disconnect()
-                                        driveStatusMessage = "Disconnected"
-                                    }
-                                }
-                            ) { Text("Disconnect") }
-                        }
-                    }
-                    if (driveState is GoogleDriveConnectionState.Connected) {
-                        TextButton(enabled = !isSyncing, onClick = {
-                            scope.launch {
-                                isSyncing = true
-                                try {
-                                    driveStatusMessage = when (val result = syncService.restoreMissing()) {
-                                        is AppResult.Success -> "Restored ${result.data} missing documents"
-                                        is AppResult.Error -> result.error.message
-                                    }
-                                } finally { isSyncing = false }
-                            }
-                        }) { Text("Restore missing documents from Drive") }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Auto-sync in background", style = MaterialTheme.typography.bodyMedium)
-                        Switch(
-                            checked = autoSyncEnabled,
-                            enabled = driveState is GoogleDriveConnectionState.Connected,
-                            onCheckedChange = { enabled ->
-                                scope.launch {
-                                    preferencesRepository.setAutoSyncEnabled(enabled)
-                                    DoxivaSyncScheduler.setAutoSyncEnabled(context, enabled)
-                                }
-                            }
-                        )
-                    }
-                    TextButton(onClick = { advancedSync = !advancedSync }) { Text("Advanced sync options") }
-                    if (advancedSync) {
-                        TextButton(onClick = { showLogsDialog = true }) { Text("Logs (${syncLogs.size})") }
-                        TextButton(onClick = { showDriveGuideDialog = true }) { Text("Connection help") }
-                    }
-                }
+            if (SHOW_DRIVE_BACKUP) {
+                DriveBackupPanel(preferencesRepository, googleAuthManager, syncService, remoteStorage, syncStatusDao)
             }
         }
 
@@ -739,89 +555,8 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(DoxivaSpacing.md))
     }
 
-    if (conflicts.isNotEmpty()) {
-        val activeConflict = conflicts.first()
-        AlertDialog(
-            onDismissRequest = { conflicts = emptyList() },
-            title = { Text("Sync Conflict Detected") },
-            text = {
-                Text("\"${activeConflict.documentTitle}\" was modified both locally and on Google Drive. Choose which version to keep:")
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = {
-                        scope.launch {
-                            syncService.resolveConflict(activeConflict.documentId, ConflictResolutionChoice.KEEP_LOCAL)
-                            conflicts = conflicts.drop(1)
-                        }
-                    }) { Text("Keep Local") }
-                    TextButton(onClick = {
-                        scope.launch {
-                            syncService.resolveConflict(activeConflict.documentId, ConflictResolutionChoice.KEEP_REMOTE)
-                            conflicts = conflicts.drop(1)
-                        }
-                    }) { Text("Keep Drive") }
-                    TextButton(onClick = {
-                        scope.launch {
-                            syncService.resolveConflict(activeConflict.documentId, ConflictResolutionChoice.KEEP_BOTH)
-                            conflicts = conflicts.drop(1)
-                        }
-                    }) { Text("Keep Both") }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { conflicts = emptyList() }) { Text("Later") }
-            }
-        )
-    }
-
     if (showHelpGuideDialog) {
         HelpGuideDialog(onDismiss = { showHelpGuideDialog = false })
-    }
-
-    if (showDriveGuideDialog) {
-        AlertDialog(
-            onDismissRequest = { showDriveGuideDialog = false },
-            title = { Text("Connect Google Drive") },
-            text = { Text("Choose your Google account and allow Doxiva access to its files. If sign-in is unavailable, try again later or export a ZIP.") },
-            confirmButton = {
-                TextButton(onClick = { showDriveGuideDialog = false }) {
-                    Text("Got it")
-                }
-            }
-        )
-    }
-
-    if (showLogsDialog) {
-        AlertDialog(
-            onDismissRequest = { showLogsDialog = false },
-            title = { Text("Recent Sync Logs") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (syncLogs.isEmpty()) {
-                        Text("No sync activity recorded yet.")
-                    } else {
-                        syncLogs.take(10).forEach { log ->
-                            Text("${log.action} [${log.status}]: ${log.message}", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showLogsDialog = false }) { Text("Close") }
-            },
-            dismissButton = {
-                if (syncLogs.isNotEmpty()) {
-                    TextButton(onClick = {
-                        scope.launch {
-                            syncService.clearLogs()
-                        }
-                    }) {
-                        Text("Clear Logs", color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            }
-        )
     }
 
     if (confirmDisable) {
@@ -957,4 +692,293 @@ private fun WorkflowOptions(prefs: android.content.SharedPreferences, scanning: 
         }
     }
     if (!scanning) Text("Change the watermark in Security & Privacy. You can also adjust it during export.")
+}
+
+
+@Composable
+private fun DriveBackupPanel(
+    preferencesRepository: UserPreferencesRepository,
+    googleAuthManager: GoogleAuthManager,
+    syncService: SyncService,
+    remoteStorage: StorageAdapter,
+    syncStatusDao: SyncStatusDao,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val autoSyncEnabled by preferencesRepository.autoSyncEnabled
+        .collectAsStateWithLifecycle(initialValue = false)
+    val driveState by googleAuthManager.connectionState.collectAsStateWithLifecycle()
+    val syncLogs by syncService.observeLogs(20).collectAsStateWithLifecycle(initialValue = emptyList())
+    val syncRecords by syncStatusDao.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    var driveUsage by remember { mutableStateOf<StorageUsage?>(null) }
+    LaunchedEffect(driveState) {
+        if (driveState is GoogleDriveConnectionState.Connected) {
+            val dRes = remoteStorage.getUsage()
+            if (dRes is AppResult.Success) driveUsage = dRes.data
+        } else {
+            driveUsage = null
+        }
+    }
+
+    val pendingCount = syncRecords.count {
+        it.status == SyncStatus.PENDING || it.status == SyncStatus.UPLOADING || it.status == SyncStatus.LOCAL_ONLY
+    }
+    val failedCount = syncRecords.count { it.status == SyncStatus.FAILED }
+    val conflictCount = syncRecords.count { it.status == SyncStatus.CONFLICT }
+    val lastSyncedAt = syncRecords.mapNotNull { it.lastSyncedAt }.maxOrNull()
+    val dateFormat = remember { SimpleDateFormat("MMM dd, HH:mm", Locale.US) }
+
+    var driveStatusMessage by remember { mutableStateOf<String?>(null) }
+    var isSyncing by remember { mutableStateOf(false) }
+    var conflicts by remember { mutableStateOf<List<SyncConflict>>(emptyList()) }
+    var showLogsDialog by remember { mutableStateOf(false) }
+    var showDriveGuideDialog by remember { mutableStateOf(false) }
+    var cloudBackupExpanded by remember(driveState, autoSyncEnabled) {
+        mutableStateOf(autoSyncEnabled || driveState is GoogleDriveConnectionState.Connected)
+    }
+    var advancedSync by remember { mutableStateOf(false) }
+
+    val consentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val handled = googleAuthManager.handleAuthorizationResult(result.data)
+            driveStatusMessage = if (handled is AppResult.Success) {
+                "Connected to Google Drive"
+            } else {
+                (handled as AppResult.Error).error.message
+            }
+        } else {
+            driveStatusMessage = "Google Drive sign-in cancelled"
+        }
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+    // Cloud Backup toggle (Google Drive OAuth)
+    Column(
+        modifier = Modifier.padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Google Drive", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = if (cloudBackupExpanded) {
+                        when (val s = driveState) {
+                            is GoogleDriveConnectionState.Connected -> "Connected"
+                            is GoogleDriveConnectionState.Disconnected -> "Not connected"
+                            is GoogleDriveConnectionState.NeedsReauthorization -> s.reason
+                        }
+                    } else {
+                        if (driveState is GoogleDriveConnectionState.Connected) "Connected" else "Not connected"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            TextButton(onClick = { cloudBackupExpanded = !cloudBackupExpanded }) {
+                Text(if (cloudBackupExpanded) "Hide" else "Manage")
+            }
+        }
+        if (cloudBackupExpanded) {
+            driveUsage?.let { dUsage ->
+                val usedMb = dUsage.usedBytes / (1024f * 1024f)
+                val availGb = dUsage.availableBytes / (1024f * 1024f * 1024f)
+                Text(
+                    text = "Drive: ${"%.1f".format(usedMb)} MB used • ${"%.1f".format(availGb)} GB free",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = "Last sync: ${lastSyncedAt?.let { dateFormat.format(Date(it)) } ?: "Never"} • Pending: $pendingCount" +
+                    (if (failedCount > 0) " • Failed: $failedCount" else "") +
+                    if (conflictCount > 0) " • Conflicts: $conflictCount" else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            driveStatusMessage?.let { msg ->
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            if (isSyncing) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (driveState !is GoogleDriveConnectionState.Connected) {
+                    Button(
+                        modifier = Modifier.height(40.dp),
+                        onClick = {
+                            scope.launch {
+                                when (val res = googleAuthManager.requestDriveAuthorization()) {
+                                    is AppResult.Success -> when (val outcome = res.data) {
+                                        is DriveConnectOutcome.Connected ->
+                                            driveStatusMessage = "Connected to Google Drive"
+                                        is DriveConnectOutcome.NeedsUserConsent ->
+                                            consentLauncher.launch(
+                                                IntentSenderRequest.Builder(outcome.pendingIntent).build()
+                                            )
+                                    }
+                                    is AppResult.Error -> driveStatusMessage = res.error.message
+                                }
+                            }
+                        }
+                    ) { Text("Connect Drive") }
+                } else {
+                    Button(
+                        enabled = !isSyncing,
+                        modifier = Modifier.height(40.dp),
+                        onClick = {
+                            scope.launch {
+                                isSyncing = true
+                                val res = syncService.syncNow()
+                                driveStatusMessage = when (res) {
+                                    is AppResult.Success -> {
+                                        val s = res.data
+                                        "Synced: ${s.uploadedCount} up, ${s.downloadedCount} down, ${s.failedCount} failed"
+                                    }
+                                    is AppResult.Error -> res.error.message
+                                }
+                                val cRes = syncService.getConflicts()
+                                if (cRes is AppResult.Success) conflicts = cRes.data
+                                isSyncing = false
+                            }
+                        }
+                    ) { Text("Back up now") }
+                    OutlinedButton(
+                        modifier = Modifier.height(40.dp),
+                        onClick = {
+                            scope.launch {
+                                preferencesRepository.setAutoSyncEnabled(false)
+                                DoxivaSyncScheduler.setAutoSyncEnabled(context, false)
+                                googleAuthManager.disconnect()
+                                driveStatusMessage = "Disconnected"
+                            }
+                        }
+                    ) { Text("Disconnect") }
+                }
+            }
+            if (driveState is GoogleDriveConnectionState.Connected) {
+                TextButton(enabled = !isSyncing, onClick = {
+                    scope.launch {
+                        isSyncing = true
+                        try {
+                            driveStatusMessage = when (val result = syncService.restoreMissing()) {
+                                is AppResult.Success -> "Restored ${result.data} missing documents"
+                                is AppResult.Error -> result.error.message
+                            }
+                        } finally { isSyncing = false }
+                    }
+                }) { Text("Restore missing documents from Drive") }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Auto-sync in background", style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = autoSyncEnabled,
+                    enabled = driveState is GoogleDriveConnectionState.Connected,
+                    onCheckedChange = { enabled ->
+                        scope.launch {
+                            preferencesRepository.setAutoSyncEnabled(enabled)
+                            DoxivaSyncScheduler.setAutoSyncEnabled(context, enabled)
+                        }
+                    }
+                )
+            }
+            TextButton(onClick = { advancedSync = !advancedSync }) { Text("Advanced sync options") }
+            if (advancedSync) {
+                TextButton(onClick = { showLogsDialog = true }) { Text("Logs (${syncLogs.size})") }
+                TextButton(onClick = { showDriveGuideDialog = true }) { Text("Connection help") }
+            }
+        }
+    }
+
+    if (conflicts.isNotEmpty()) {
+        val activeConflict = conflicts.first()
+        AlertDialog(
+            onDismissRequest = { conflicts = emptyList() },
+            title = { Text("Sync Conflict Detected") },
+            text = {
+                Text("\"${activeConflict.documentTitle}\" was modified both locally and on Google Drive. Choose which version to keep:")
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        scope.launch {
+                            syncService.resolveConflict(activeConflict.documentId, ConflictResolutionChoice.KEEP_LOCAL)
+                            conflicts = conflicts.drop(1)
+                        }
+                    }) { Text("Keep Local") }
+                    TextButton(onClick = {
+                        scope.launch {
+                            syncService.resolveConflict(activeConflict.documentId, ConflictResolutionChoice.KEEP_REMOTE)
+                            conflicts = conflicts.drop(1)
+                        }
+                    }) { Text("Keep Drive") }
+                    TextButton(onClick = {
+                        scope.launch {
+                            syncService.resolveConflict(activeConflict.documentId, ConflictResolutionChoice.KEEP_BOTH)
+                            conflicts = conflicts.drop(1)
+                        }
+                    }) { Text("Keep Both") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { conflicts = emptyList() }) { Text("Later") }
+            }
+        )
+    }
+
+    if (showDriveGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { showDriveGuideDialog = false },
+            title = { Text("Connect Google Drive") },
+            text = { Text("Choose your Google account and allow Doxiva access to its files. If sign-in is unavailable, try again later or export a ZIP.") },
+            confirmButton = {
+                TextButton(onClick = { showDriveGuideDialog = false }) {
+                    Text("Got it")
+                }
+            }
+        )
+    }
+
+    if (showLogsDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogsDialog = false },
+            title = { Text("Recent Sync Logs") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (syncLogs.isEmpty()) {
+                        Text("No sync activity recorded yet.")
+                    } else {
+                        syncLogs.take(10).forEach { log ->
+                            Text("${log.action} [${log.status}]: ${log.message}", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLogsDialog = false }) { Text("Close") }
+            },
+            dismissButton = {
+                if (syncLogs.isNotEmpty()) {
+                    TextButton(onClick = {
+                        scope.launch {
+                            syncService.clearLogs()
+                        }
+                    }) {
+                        Text("Clear Logs", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        )
+    }
 }

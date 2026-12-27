@@ -23,7 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -148,14 +148,13 @@ private val doxivaHelpSections = listOf(
     ),
     HelpSectionItem(
         id = "backup",
-        title = "Storage, Backup & Drive",
-        subtitle = "Private storage, ZIP, folder sync and Drive",
-        icon = Icons.Outlined.CloudUpload,
+        title = "Storage & Backup",
+        subtitle = "Private storage, ZIP backups and folder sync",
+        icon = Icons.Outlined.Folder,
         bullets = listOf(
             "By default, files are stored privately inside Doxiva's app storage (uninstalling deletes them unless backed up).",
             "Export a ZIP for recovery. Review duplicates, conflicts and missing files before restoring.",
             "Choose a private folder to sync readable PDFs. Review outside changes before importing. Use Manage to change folders or disconnect.",
-            "In Backup & Restore, manage Google Drive sync separately from your ZIP backups. Logs are in Advanced sync options."
         )
     ),
     HelpSectionItem(
@@ -166,7 +165,7 @@ private val doxivaHelpSections = listOf(
         bullets = listOf(
             "Enable App PIN Lock (4–8 digits) with optional Biometric Unlock and auto-lock timeout.",
             "Forgot PIN requires device authentication. Without it, you need your existing PIN.",
-            "No ads and no mandatory accounts — camera is used only for scanning, and internet only when you enable Drive sync."
+            "No ads or account required. The camera is used only for scanning."
         )
     )
 )
